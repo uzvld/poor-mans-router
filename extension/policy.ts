@@ -17,7 +17,7 @@ export const DEFAULT_WEIGHTS: Record<Tier, FacetWeights> = {
 
 export const DEFAULT_POLICY: RouterPolicy = {
   tiers: {
-    frontier: { classes: ['fable-sub', 'astra-sub', 'opus-sub', 'opus-ish-sub', 'strong-flash-sub', 'strong-chinese', 'best-free'] },
+    frontier: { classes: ['fable-sub', 'astra-sub', 'opus-sub', 'opus-ish-sub', 'strong-flash-sub', 'strong-chinese', 'mistral-strong', 'best-free'] },
     balanced: { classes: ['sonnet-sub', 'luna-sub', 'chinese-flash-payg', 'free-chinese-flash', 'best-available', 'healthy-free'] },
     small: { classes: ['cheap-sub', 'cheap-flash', 'healthy-free-fast'] },
     // Free-only by contract: the selector promises no spend, so no paid rung here.
@@ -43,6 +43,10 @@ export function classifyModelId(selector: string): string[] {
   // `upstage/solar-pro-*` and `alfredpros/codellama-7b-instruct-solidity`, which a bare
   // `includes('sol')` would drag into a frontier rung.
   if (/(?:^|[-_/])(?:sol|terra)(?![a-z0-9])/.test(s)) out.add('opus-ish');
+  // Gemini non-flash (pro-class) models are frontier peers of opus/astra by AA intelligence:
+  // the existing `opus-ish` tag puts a subscription route at `opus-ish-sub` (frontier/smart).
+  // Flash variants stay in the flash classes below, never opus-ish.
+  if (s.includes('gemini') && !s.includes('flash')) out.add('opus-ish');
   if (s.includes('sonnet')) out.add('sonnet');
   if (s.includes('haiku') || s.includes('spark')) out.add('cheap');
   if (s.includes('luna')) {
@@ -67,6 +71,21 @@ export function classifyModelId(selector: string): string[] {
   ) {
     out.add('strong-chinese');
   }
+  // Mistral strong class: mistral-large/medium, devstral and magistral only. Small, ministral
+  // and flash variants stay out — `devstral-small` exists in the catalog, so a bare `devstral`
+  // token needs the small guard. Like `strong-chinese` this is not a *-sub class, so a PAYG
+  // seller reaches the frontier/smart rung; free routes lose it in decorateClasses.
+  if (
+    !s.includes('flash') &&
+    !s.includes('small') &&
+    !s.includes('ministral') &&
+    (s.includes('mistral-large') ||
+      s.includes('mistral-medium') ||
+      s.includes('devstral') ||
+      s.includes('magistral'))
+  ) {
+    out.add('mistral-strong');
+  }
 
   if (s.endsWith(':free') || s.includes('/free') || s.includes('auto-free')) out.add('free');
   return [...out];
@@ -78,6 +97,7 @@ export function decorateClasses(base: string[], economics: RouteEconomics): stri
   if (economics.free) {
     // Strong free models belong in the explicit free tail, not the paid/subscription strong-model class.
     tags.delete('strong-chinese');
+    tags.delete('mistral-strong');
     tags.add('best-free');
     tags.add('healthy-free');
     tags.add('healthy-free-fast');
