@@ -12,7 +12,7 @@ runtime against the real `omp` binary over `--mode rpc-ui`:
 
 Expected output (2026-09-19, OMP 18.2.6, installed adaptive-router):
 
-    pmr in catalog: ['pmr/frontier', 'pmr/balanced', 'pmr/small', 'pmr/free']
+    pmr in catalog: ['pmr/frontier', 'pmr/smart', 'pmr/balanced', 'pmr/small', 'pmr/free']
     state.model after pin: provider "pmr", baseUrl http://127.0.0.1:9
     [omp:pmr] pmr/balanced -> anthropic/claude-sonnet-5 (available sonnet-sub; ...)
     message_start: provider "anthropic", model "claude-sonnet-5"

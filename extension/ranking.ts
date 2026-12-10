@@ -6,7 +6,7 @@ import type { HistoryMap } from './history.ts';
 import type { IntelMap } from './openrouter-intel.ts';
 import { buildIntelLookup, canonicalModelSlug, intelMatchForRoute, type IntelMatch } from './openrouter-intel.ts';
 import { benchmarkPower } from './rungs.ts';
-import { classifyModelId, decorateClasses, DEFAULT_WEIGHTS } from './policy.ts';
+import { classifyModelId, decorateClasses, isFreeSelector, DEFAULT_WEIGHTS } from './policy.ts';
 import { evaluateRouteHealth } from './health.ts';
 
 const MIX = { input: 1.0, output: 0.35, cacheRead: 4.0, cacheWrite: 0.05 };
@@ -49,6 +49,8 @@ export function modelFamily(modelId: string): string {
   const tail = modelId.toLowerCase().replace(/^~/, '').split('/').pop() ?? '';
   return tail
     .replace(/:(free|discounted|batch|extended|auto|low|medium|high|max|xhigh)$/i, '')
+    // `-free` is the dash spelling of the `:free` variant: same model family.
+    .replace(/-free$/i, '')
     .split(/[-_.]/)
     .filter((part) => part && !/^\d+$/.test(part))
     .join('-');
@@ -241,11 +243,6 @@ export interface BuildRoutesInputs {
   now: number;
   /** What each benchmark facet counts for in the tier being scored; the balanced weights when absent. */
   weights?: FacetWeights;
-}
-
-function freeFromSelector(selector: string): boolean {
-  const s = selector.toLowerCase();
-  return s.endsWith(':free') || s.includes('/free') || s.includes('auto-free');
 }
 
 // Reliability of a route with no history is UNKNOWN, not good. The prior must sit
@@ -480,7 +477,7 @@ export function buildRoutes(models: OmpModelLike[], input: BuildRoutesInputs): N
   return catalog.map((model, index) => {
     const selector = model.selector ?? `${model.provider}/${model.id}`;
     const key = `${model.provider}/${model.id}`;
-    const free = freeFromSelector(selector) || classifyModelId(selector).includes('free');
+    const free = isFreeSelector(selector);
     const subscriptionLike = !free && subscriptionProviders.has(model.provider);
     const baseClasses = classifyModelId(selector);
     const classes = decorateClasses(baseClasses, { free, subscriptionLike });

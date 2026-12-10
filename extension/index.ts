@@ -281,11 +281,13 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
     if (laddersIntelAt === revision) return;
     ladders = computeLadders(policy, {
       frontier: currentRoutes(ctx, 'frontier'),
+      smart: currentRoutes(ctx, 'smart'),
       balanced: currentRoutes(ctx, 'balanced'),
       small: currentRoutes(ctx, 'small'),
       free: currentRoutes(ctx, 'free'),
     }, ladders ? {
       frontier: ladders.frontier.order,
+      smart: ladders.smart.order,
       balanced: ladders.balanced.order,
       small: ladders.small.order,
       free: ladders.free.order,

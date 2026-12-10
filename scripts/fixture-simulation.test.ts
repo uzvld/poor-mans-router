@@ -5,6 +5,7 @@ import { normalizeOmpUsage, parseCodexBarRows, type OmpCredentialUsage } from '.
 import { normalizeHistory, parseOmpStatsText } from '../extension/history.ts';
 import { buildRoutes, selectForTier } from '../extension/ranking.ts';
 import { DEFAULT_POLICY } from '../extension/policy.ts';
+import type { IntelMap } from '../extension/openrouter-intel.ts';
 
 // End-to-end replay of a sanitised real telemetry snapshot (2026-09-18) through the
 // full pipeline: telemetry → health → classes → ladder → in-class choice.
@@ -14,14 +15,20 @@ import { DEFAULT_POLICY } from '../extension/policy.ts';
 const readText = (name: string) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
 const read = (name: string) => JSON.parse(readText(name));
 
-function routesFromSnapshot() {
+// Intel for the snapshot routes: the AA cache of the 2026-10-30 bench capture
+// (fixtures/bench-2026-10-30/aa-intel.json), the same normalised shape production
+// builds from the Data API. Without it every route scored the neutral prior and
+// the tier weights were inert in this simulation.
+const FIXTURE_INTEL: IntelMap = read('bench-2026-10-30/aa-intel.json').data as IntelMap;
+
+function routesFromSnapshot(intel: IntelMap = FIXTURE_INTEL) {
   const rawUsage = read('omp-usage.json');
   return buildRoutes(read('models.json').models, {
     ompReports: normalizeOmpUsage(rawUsage),
     codexbar: parseCodexBarRows(read('codexbar-usage.json')),
     localState: {},
     history: normalizeHistory(parseOmpStatsText(readText('omp-stats.json'))),
-    intel: {},
+    intel,
     reservePct: 10,
     now: rawUsage.generatedAt,
   });
@@ -47,14 +54,16 @@ test('snapshot: healthy OMP Anthropic capacity outranks the pessimistic CodexBar
 test('snapshot: every tier lands on a healthy Anthropic subscription class, not the free tail', () => {
   const routes = routesFromSnapshot();
   const frontier = selectForTier(routes, DEFAULT_POLICY.tiers.frontier.classes, { allowDraining: false });
+  const smart = selectForTier(routes, DEFAULT_POLICY.tiers.smart.classes, { allowDraining: true });
   const balanced = selectForTier(routes, DEFAULT_POLICY.tiers.balanced.classes, { allowDraining: true });
   const small = selectForTier(routes, DEFAULT_POLICY.tiers.small.classes, { allowDraining: true, preference: 'speed' });
 
   assert.equal(frontier?.className, 'fable-sub');
+  assert.equal(smart?.className, 'opus-ish-sub'); // anthropic mythos subscription route in this snapshot
   assert.equal(balanced?.className, 'sonnet-sub');
   assert.equal(balanced?.route.key, 'anthropic/claude-sonnet-5');
   assert.equal(small?.className, 'cheap-sub');
-  for (const sel of [frontier, balanced, small]) {
+  for (const sel of [frontier, smart, balanced, small]) {
     assert.equal(sel?.route.provider, 'anthropic');
     assert.equal(sel?.route.free, false);
     assert.equal(sel?.route.health.state, 'AVAILABLE');
@@ -62,7 +71,7 @@ test('snapshot: every tier lands on a healthy Anthropic subscription class, not 
 });
 
 test('snapshot: free tier value preference matches quality when no OpenRouter intel is available (no regression)', () => {
-  const routes = routesFromSnapshot();
+  const routes = routesFromSnapshot({});
   const value = selectForTier(routes, DEFAULT_POLICY.tiers.free.classes, { allowDraining: true, preference: 'value' });
   const quality = selectForTier(routes, DEFAULT_POLICY.tiers.free.classes, { allowDraining: true, preference: 'quality' });
   assert.equal(value?.route.key, quality?.route.key);
@@ -70,12 +79,22 @@ test('snapshot: free tier value preference matches quality when no OpenRouter in
   assert.equal(value?.route.health.state, 'AVAILABLE');
 });
 
+test('snapshot: free tier with fixture intel still selects a healthy free route', () => {
+  const routes = routesFromSnapshot();
+  const value = selectForTier(routes, DEFAULT_POLICY.tiers.free.classes, { allowDraining: true, preference: 'value' });
+  assert.ok(value, 'free tier must select with fixture intel present');
+  assert.equal(value?.route.free, true);
+  assert.equal(value?.route.health.state, 'AVAILABLE');
+});
+
 test('snapshot: with Anthropic removed, the ladder degrades gracefully to the free tail', () => {
   const routes = routesFromSnapshot().filter((r) => r.provider !== 'anthropic');
   const frontier = selectForTier(routes, DEFAULT_POLICY.tiers.frontier.classes, { allowDraining: false });
+  const smart = selectForTier(routes, DEFAULT_POLICY.tiers.smart.classes, { allowDraining: true });
   const balanced = selectForTier(routes, DEFAULT_POLICY.tiers.balanced.classes, { allowDraining: true });
   const small = selectForTier(routes, DEFAULT_POLICY.tiers.small.classes, { allowDraining: true, preference: 'speed' });
   assert.equal(frontier?.route.free, true);
+  assert.equal(smart?.route.free, true);
   assert.equal(balanced?.route.free, true);
   assert.equal(small?.route.free, true);
 });
@@ -86,7 +105,7 @@ function selectSubscriptionFrontier(reports: OmpCredentialUsage[], now: number) 
     codexbar: [],
     localState: {},
     history: {},
-    intel: {},
+    intel: FIXTURE_INTEL,
     reservePct: 10,
     now,
   });

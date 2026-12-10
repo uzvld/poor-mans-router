@@ -23,7 +23,7 @@ test('power is renormalised over the facets a model has, never padded with a pri
 
 test('benchmark power is the composite under the tier\u2019s weights', () => {
   const intel = { coding: 0.9, agentic: 0.3 };
-  near(benchmarkPower(intel, DEFAULT_WEIGHTS.frontier), (0.9 * 0.4 + 0.3 * 0.45) / 0.85);
+  near(benchmarkPower(intel, DEFAULT_WEIGHTS.frontier), (0.9 * 0.30 + 0.3 * 0.45) / 0.75);
   near(benchmarkPower(intel, DEFAULT_WEIGHTS.small), (0.9 * 0.4 + 0.3 * 0.2) / 0.6);
 });
 
@@ -86,7 +86,7 @@ function qualityUnder(weights: FacetWeights): number {
 test('the same model scores differently under different tier weights, by the 0.38 benchmark budget', () => {
   const frontier = qualityUnder(DEFAULT_WEIGHTS.frontier);
   const small = qualityUnder(DEFAULT_WEIGHTS.small);
-  near(small - frontier, 0.38 * ((0.9 * 0.4 + 0.3 * 0.2) / 0.6 - (0.9 * 0.4 + 0.3 * 0.45) / 0.85));
+  near(small - frontier, 0.38 * ((0.9 * 0.4 + 0.3 * 0.2) / 0.6 - (0.9 * 0.30 + 0.3 * 0.45) / 0.75));
 });
 
 test('with no weights given the balanced ones are used', () => {

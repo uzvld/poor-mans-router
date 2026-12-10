@@ -190,7 +190,7 @@ test('a manual session that selects pmr/* mid-run stays managed afterwards', asy
 });
 
 test('the repair routes with the mode of the selected virtual model', async () => {
-  for (const id of ['frontier', 'balanced', 'small', 'free']) {
+  for (const id of ['frontier', 'smart', 'balanced', 'small', 'free']) {
     const v: FakeModel = { provider: 'pmr', id, cost: { input: 0, output: 0 } };
     const h = harness([sonnet, kiloFree, v], sonnet);
     await h.emit('session_start');

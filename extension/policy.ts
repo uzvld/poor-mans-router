@@ -3,21 +3,26 @@ import { isFiniteNumber, isRecord } from './bench-util.ts';
 import type { RouterPolicy, Tier } from './types.ts';
 
 /**
- * How much each benchmark facet counts in a tier (coding / agentic / general). Frontier is hard agentic
- * work, balanced is strong work at a fair price (the price is already decided by class economics), small
- * is speed and price with the benchmark only breaking ties; `free` keeps balanced's weights and its own
- * value preference (docs/design.md §10.1). Judgment, not measurement: policy.yml overrides them.
+ * How much each benchmark facet counts in a tier (coding / agentic / general). Frontier and balanced lead
+ * on agentic completion plus general intelligence (0.70 above coding alone): the smartest model that
+ * finishes the task in fewer turns is the best price per completed task, and class economics already
+ * decided what the tier may spend. Smart, between frontier and balanced, keeps balanced's weights:
+ * strong-frontier classes, but a balanced tail rather than a second apex tier. Small is speed and
+ * price with the benchmark only breaking ties; `free` keeps balanced's weights and its own value
+ * preference (docs/design.md §10.1). Judgment, not measurement: policy.yml overrides them.
  */
 export const DEFAULT_WEIGHTS: Record<Tier, FacetWeights> = {
-  frontier: { coding: 0.4, agentic: 0.45, general: 0.15 },
-  balanced: { coding: 0.45, agentic: 0.35, general: 0.2 },
-  small: { coding: 0.4, agentic: 0.2, general: 0.4 },
-  free: { coding: 0.45, agentic: 0.35, general: 0.2 },
+  frontier: { coding: 0.30, agentic: 0.45, general: 0.25 },
+  smart: { coding: 0.30, agentic: 0.40, general: 0.30 },
+  balanced: { coding: 0.30, agentic: 0.40, general: 0.30 },
+  small: { coding: 0.40, agentic: 0.20, general: 0.40 },
+  free: { coding: 0.30, agentic: 0.40, general: 0.30 },
 };
 
 export const DEFAULT_POLICY: RouterPolicy = {
   tiers: {
-    frontier: { classes: ['fable-sub', 'astra-sub', 'opus-sub', 'opus-ish-sub', 'strong-flash-sub', 'strong-chinese', 'best-free'] },
+    frontier: { classes: ['fable-sub', 'astra-sub', 'opus-sub', 'opus-ish-sub', 'strong-flash-sub', 'strong-chinese', 'mistral-strong', 'best-free'] },
+    smart: { classes: ['opus-ish-sub', 'strong-flash-sub', 'sonnet-sub', 'luna-sub', 'strong-chinese', 'mistral-strong', 'best-available', 'healthy-free'] },
     balanced: { classes: ['sonnet-sub', 'luna-sub', 'chinese-flash-payg', 'free-chinese-flash', 'best-available', 'healthy-free'] },
     small: { classes: ['cheap-sub', 'cheap-flash', 'healthy-free-fast'] },
     // Free-only by contract: the selector promises no spend, so no paid rung here.
@@ -29,6 +34,19 @@ export const DEFAULT_POLICY: RouterPolicy = {
 export interface RouteEconomics {
   free: boolean;
   subscriptionLike: boolean;
+}
+
+/**
+ * Free is decided by the selector, not by price (I6): a trailing `:free`, a `-free`
+ * suffix (`opencode-go/muse-ember-1.1-free`), a `/free` segment, or an `auto-free`
+ * alias. The match is segment-bounded — `free` must stand alone between segment
+ * separators or at the end — so `vendor/freestyle-model` and `vendor/auto-freestyle`
+ * are never free. Single source for `classifyModelId` and `buildRoutes` so the two
+ * cannot drift.
+ */
+export function isFreeSelector(selector: string): boolean {
+  const s = selector.toLowerCase();
+  return /(?:^|[/_:-])free(?=$|\/)/.test(s);
 }
 
 export function classifyModelId(selector: string): string[] {
@@ -43,6 +61,19 @@ export function classifyModelId(selector: string): string[] {
   // `upstage/solar-pro-*` and `alfredpros/codellama-7b-instruct-solidity`, which a bare
   // `includes('sol')` would drag into a frontier rung.
   if (/(?:^|[-_/])(?:sol|terra)(?![a-z0-9])/.test(s)) out.add('opus-ish');
+  // Gemini pro-class text models are frontier peers of opus/astra by AA intelligence:
+  // the existing `opus-ish` tag puts a subscription route at `opus-ish-sub` (frontier/smart).
+  // Owner boundary (2026-12-10): pro-class only. Flash variants stay in the flash classes;
+  // image, nano-banana, embedding, tts and live variants are not text-agent models and
+  // never carry `opus-ish`, and a non-pro gemini (e.g. `gemini-4-argon`) does not either.
+  if (
+    s.includes('gemini') &&
+    !s.includes('flash') &&
+    /(?:^|[-_/:])pro(?=$|[-_/:])/.test(s) &&
+    !/(image|nano-banana|embedding|tts|live)/.test(s)
+  ) {
+    out.add('opus-ish');
+  }
   if (s.includes('sonnet')) out.add('sonnet');
   if (s.includes('haiku') || s.includes('spark')) out.add('cheap');
   if (s.includes('luna')) {
@@ -67,8 +98,23 @@ export function classifyModelId(selector: string): string[] {
   ) {
     out.add('strong-chinese');
   }
+  // Mistral strong class: mistral-large/medium, devstral and magistral only. Small, ministral
+  // and flash variants stay out — `devstral-small` exists in the catalog, so a bare `devstral`
+  // token needs the small guard. Like `strong-chinese` this is not a *-sub class, so a PAYG
+  // seller reaches the frontier/smart rung; free routes lose it in decorateClasses.
+  if (
+    !s.includes('flash') &&
+    !s.includes('small') &&
+    !s.includes('ministral') &&
+    (s.includes('mistral-large') ||
+      s.includes('mistral-medium') ||
+      s.includes('devstral') ||
+      s.includes('magistral'))
+  ) {
+    out.add('mistral-strong');
+  }
 
-  if (s.endsWith(':free') || s.includes('/free') || s.includes('auto-free')) out.add('free');
+  if (isFreeSelector(s)) out.add('free');
   return [...out];
 }
 
@@ -78,6 +124,7 @@ export function decorateClasses(base: string[], economics: RouteEconomics): stri
   if (economics.free) {
     // Strong free models belong in the explicit free tail, not the paid/subscription strong-model class.
     tags.delete('strong-chinese');
+    tags.delete('mistral-strong');
     tags.add('best-free');
     tags.add('healthy-free');
     tags.add('healthy-free-fast');
@@ -128,10 +175,11 @@ export function normalizePolicy(raw: unknown): RouterPolicy {
   return {
     tiers: {
       frontier: { classes: classesOf('frontier') },
+      smart: { classes: classesOf('smart') },
       balanced: { classes: classesOf('balanced') },
       small: { classes: classesOf('small') },
       free: { classes: classesOf('free') },
     },
-    weights: { frontier: weightsFor('frontier'), balanced: weightsFor('balanced'), small: weightsFor('small'), free: weightsFor('free') },
+    weights: { frontier: weightsFor('frontier'), smart: weightsFor('smart'), balanced: weightsFor('balanced'), small: weightsFor('small'), free: weightsFor('free') },
   };
 }

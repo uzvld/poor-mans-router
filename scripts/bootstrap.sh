@@ -73,6 +73,6 @@ fi
 cat <<MSG
 
 poor-mans-router ready. Checkout: $REPO_ROOT
-Restart omp, then opt in with one of: /model pmr/balanced | pmr/frontier | pmr/small | pmr/free
+Restart omp, then opt in with one of: /model pmr/balanced | pmr/frontier | pmr/smart | pmr/small | pmr/free
 After the first turn: /route-status
 MSG
