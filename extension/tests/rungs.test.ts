@@ -84,8 +84,8 @@ test('benchmark power blends coding and agentic, and stays undefined without a m
   assert.equal(benchmarkPower({ taskFit: 0.9, popularity: 0.9 }), undefined, 'usage signals are not capability');
   assert.equal(benchmarkPower({ coding: 0.5 }), 0.5, 'a single-axis model is scored on that axis');
   assert.ok(
-    (benchmarkPower({ coding: 0.8, agentic: 0.2 }) ?? 0) > (benchmarkPower({ coding: 0.2, agentic: 0.8 }) ?? 0),
-    'coding dominates agentic at an equal magnitude',
+    (benchmarkPower({ coding: 0.2, agentic: 0.8 }) ?? 0) > (benchmarkPower({ coding: 0.8, agentic: 0.2 }) ?? 0),
+    'agentic dominates coding at an equal magnitude under the shipped balanced weights',
   );
 });
 

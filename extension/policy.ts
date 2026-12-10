@@ -3,16 +3,18 @@ import { isFiniteNumber, isRecord } from './bench-util.ts';
 import type { RouterPolicy, Tier } from './types.ts';
 
 /**
- * How much each benchmark facet counts in a tier (coding / agentic / general). Frontier is hard agentic
- * work, balanced is strong work at a fair price (the price is already decided by class economics), small
- * is speed and price with the benchmark only breaking ties; `free` keeps balanced's weights and its own
- * value preference (docs/design.md §10.1). Judgment, not measurement: policy.yml overrides them.
+ * How much each benchmark facet counts in a tier (coding / agentic / general). Frontier and balanced lead
+ * on agentic completion plus general intelligence (0.70 above coding alone): the smartest model that
+ * finishes the task in fewer turns is the best price per completed task, and class economics already
+ * decided what the tier may spend. Small is speed and price with the benchmark only breaking ties;
+ * `free` keeps balanced's weights and its own value preference (docs/design.md §10.1). Judgment, not
+ * measurement: policy.yml overrides them.
  */
 export const DEFAULT_WEIGHTS: Record<Tier, FacetWeights> = {
-  frontier: { coding: 0.4, agentic: 0.45, general: 0.15 },
-  balanced: { coding: 0.45, agentic: 0.35, general: 0.2 },
-  small: { coding: 0.4, agentic: 0.2, general: 0.4 },
-  free: { coding: 0.45, agentic: 0.35, general: 0.2 },
+  frontier: { coding: 0.30, agentic: 0.45, general: 0.25 },
+  balanced: { coding: 0.30, agentic: 0.40, general: 0.30 },
+  small: { coding: 0.40, agentic: 0.20, general: 0.40 },
+  free: { coding: 0.30, agentic: 0.40, general: 0.30 },
 };
 
 export const DEFAULT_POLICY: RouterPolicy = {
