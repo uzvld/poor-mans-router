@@ -7,7 +7,18 @@ tiers:
       - opus-ish-sub
       - strong-flash-sub
       - strong-chinese
+      - mistral-strong
       - best-free
+  smart:
+    classes:
+      - opus-ish-sub
+      - strong-flash-sub
+      - sonnet-sub
+      - luna-sub
+      - strong-chinese
+      - mistral-strong
+      - best-available
+      - healthy-free
   balanced:
     classes:
       - sonnet-sub
@@ -25,7 +36,8 @@ tiers:
 # something; a missing or damaged entry falls back to the shipped value for that tier. Judgment, not
 # measurement. Tiers stay price groups: these weights only decide which model leads inside them.
 weights:
-  frontier: { coding: 0.40, agentic: 0.45, general: 0.15 }
-  balanced: { coding: 0.45, agentic: 0.35, general: 0.20 }
+  frontier: { coding: 0.30, agentic: 0.45, general: 0.25 }
+  smart: { coding: 0.30, agentic: 0.40, general: 0.30 }
+  balanced: { coding: 0.30, agentic: 0.40, general: 0.30 }
   small: { coding: 0.40, agentic: 0.20, general: 0.40 }
-  free: { coding: 0.45, agentic: 0.35, general: 0.20 }
+  free: { coding: 0.30, agentic: 0.40, general: 0.30 }

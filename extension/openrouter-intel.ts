@@ -28,7 +28,9 @@ export async function resolveOpenRouterKey(ctx: any): Promise<string | undefined
 function stripVariants(id: string): string {
   return id
     .replace(/^~/, '')
-    .replace(/:(free|discounted|batch|extended)$/i, '');
+    .replace(/:(free|discounted|batch|extended)$/i, '')
+    // `-free` is the dash spelling of the `:free` variant: same model, free price tier.
+    .replace(/-free$/i, '');
 }
 
 export function canonicalModelSlug(provider: string, modelId: string): string {
@@ -76,9 +78,10 @@ const VERSION_SEPARATOR = /(?<=\d)[.-](?=\d)/g;
 export function intelAliases(slug: string): string[] {
   const stripped = stripVariants(slug.toLowerCase());
   const undated = stripped.replace(/-\d{8}$/, '');
-  // `-discounted` is the dash spelling of the `:discounted` variant `stripVariants` already folds:
-  // same model, different price. `-pro`/`-mini`/`-fast` are distinct SKUs and are never folded.
-  const base = undated.replace(/-(?:discounted|extended)$/, '');
+  // `-discounted`/`-extended`/`-free` are the dash spellings of the colon variants
+  // `stripVariants` already folds: same model, different price. `-pro`/`-mini`/`-fast`
+  // are distinct SKUs and are never folded.
+  const base = undated.replace(/-(?:discounted|extended|free)$/, '');
   const out: string[] = [];
   for (const candidate of [stripped, undated, base]) {
     for (const spelling of [

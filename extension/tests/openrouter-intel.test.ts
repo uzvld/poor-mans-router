@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildIntelLookup,
   buildOpenRouterHeaders,
   canonicalModelSlug,
+  intelAliases,
+  intelForRoute,
   mergeOpenRouterIntel,
   normalizeBenchmarkRows,
   normalizeRankingRows,
@@ -34,6 +37,13 @@ test('canonicalizes the same model sold by different gateways to one identity', 
   assert.equal(canonicalModelSlug('kilo', 'deepseek/deepseek-v4.1-flash:discounted'), 'deepseek/deepseek-v4.1-flash');
   assert.equal(canonicalModelSlug('opencode-go', 'deepseek-v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   assert.equal(canonicalModelSlug('opencode-go', 'glm-5.3-flash'), 'z-ai/glm-5.3-flash');
+});
+
+test('a trailing -free folds to the base slug like :free does, for canonical slug and intel aliases', () => {
+  assert.equal(canonicalModelSlug('openrouter', 'deepseek/deepseek-v4-pro-free'), 'deepseek/deepseek-v4-pro');
+  assert.ok(intelAliases('acme/agent-max-free').includes('acme/agent-max'), 'intel aliases of a -free slug must include the base slug');
+  const lookup = buildIntelLookup({ 'acme/agent-max': { coding: 0.9, agentic: 0.8 } });
+  assert.equal(intelForRoute(lookup, 'acme', 'agent-max-free')?.agentic, 0.8);
 });
 
 // Live evidence (fixtures/aa-bench-2026-09-22.json): Artificial Analysis indices are points on a 0–100 scale,
@@ -85,4 +95,18 @@ test('normalizes benchmark, task-fit, and popularity into bounded scores', () =>
   assert.equal(x.agentic, 0.74);
   assert.equal(x.taskFit, 0.33);
   assert.ok((x.popularity ?? 0) > 0 && (x.popularity ?? 0) <= 1);
+});
+
+// Live OpenAPI shape (OpenRouter List Benchmarks docs, checked 2026-12-10): Artificial Analysis retired
+// its Coding and Agentic indexes, so `coding_index`/`agentic_index` are null for every model and
+// `task_type=coding|agentic` with `source=artificial-analysis` returns no items. The replacement fields
+// are different AA indexes (`engineering_index` and kin), not the retired ones under new names.
+test('a retired-index row yields no coding/agentic score and never borrows engineering_index', () => {
+  const payload = { data: [
+    { source: 'artificial-analysis', model_permaslug: 'openai/gpt-4o', intelligence_index: 71.4, coding_index: null, agentic_index: null, engineering_index: 60.4 },
+  ] };
+  assert.deepEqual(normalizeBenchmarkRows(payload, 'coding'), {});
+  assert.deepEqual(normalizeBenchmarkRows(payload, 'agentic'), {});
+  assert.ok(Math.abs((normalizeBenchmarkRows(payload, 'intelligence')['openai/gpt-4o']?.intelligence ?? Number.NaN) - 0.714) < 1e-12);
+  assert.deepEqual(normalizeBenchmarkRows({ data: [], meta: { task_type: 'coding' } }, 'coding'), {});
 });

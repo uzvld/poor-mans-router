@@ -8,7 +8,7 @@ Input: design directive from the human partner (this session, 2026-09-19) + veri
 
 ## 0. Contract change in one sentence
 
-The router **stops guessing which sessions it owns**. It owns a session if and only if the session's current model is one of three virtual selectors it registered itself; any manual selection of a concrete model is an explicit opt-out.
+The router **stops guessing which sessions it owns**. It owns a session if and only if the session's current model is one of five virtual selectors it registered itself; any manual selection of a concrete model is an explicit opt-out. (`pmr/smart`, between frontier and balanced, was added 2026-12-10 as an owner-approved activation-contract change; it obeys every rule below exactly like the other selectors.)
 
 ## 1. Verified platform facts (OMP 18.2.6, probed empirically 2026-09-19)
 
@@ -28,10 +28,11 @@ Consequence of F2+F3: the registration **must** include a syntactically valid `b
 
 ## 2. Virtual models
 
-Exactly three, statically registered at extension load:
+Exactly five, statically registered at extension load:
 
 ```text
 pmr/frontier
+pmr/smart
 pmr/balanced
 pmr/small
 pmr/free
@@ -40,26 +41,28 @@ pmr/free
 Provider registration (shape that passes F2):
 
 ```ts
-pi.registerProvider('router', {
+pi.registerProvider('pmr', {
   name: 'Router (adaptive)',
   baseUrl: 'http://127.0.0.1:9',      // discard port; MUST never be contacted (see §4 guard)
   apiKey: 'not-a-key',                 // placeholder; satisfies validateProviderConfiguration
   models: [
-    { id: 'frontier', name: 'Router: Frontier', api: 'openai-completions', supportsTools: true },
-    { id: 'balanced', name: 'Router: Balanced', api: 'openai-completions', supportsTools: true },
-    { id: 'small',    name: 'Router: Small',    api: 'openai-completions', supportsTools: true },
+    { id: 'frontier', name: 'PMR: Frontier', api: 'openai-completions', supportsTools: true },
+    { id: 'smart', name: 'PMR: Smart', api: 'openai-completions', supportsTools: true },
+    { id: 'balanced', name: 'PMR: Balanced', api: 'openai-completions', supportsTools: true },
+    { id: 'small', name: 'PMR: Small', api: 'openai-completions', supportsTools: true },
+    { id: 'free', name: 'PMR: Free', api: 'openai-completions', supportsTools: true },
   ],
-}, 'adaptive-router');
+}, 'pmr');
 ```
 
-Naming is final (`pmr/*`), per partner decision: four tiers, `small` keeps its paid rungs and `free` is free-only by contract.
+Naming is final (`pmr/*`), per partner decision: five tiers. `smart` sits between `frontier` and `balanced` — subscription rungs first (`opus-ish-sub`, `strong-flash-sub`, `sonnet-sub`, `luna-sub`), then the PAYG strong rungs (`strong-chinese`, `mistral-strong`), then the balanced tail (`best-available`, `healthy-free`) — with balanced's facet weights. A free subscription must not lose to a PAYG strong route in smart (owner decision 2026-12-10). `small` keeps its paid rungs and `free` is free-only by contract.
 
 ## 3. Routing-mode state machine
 
 Per-session, in-memory (extension lifetime), **not persisted**:
 
 ```text
-type RoutingMode = 'manual' | 'frontier' | 'balanced' | 'small'
+type RoutingMode = 'manual' | 'frontier' | 'smart' | 'balanced' | 'small' | 'free'
 ```
 
 Transitions, evaluated on every `before_agent_start` (and on `session_start` for cold start), based **only** on `ctx.models.current()`:
@@ -67,10 +70,11 @@ Transitions, evaluated on every `before_agent_start` (and on `session_start` for
 | current model | prior state | new state | action |
 |---|---|---|---|
 | `pmr/frontier` | any | `frontier` | none yet (see below) |
+| `pmr/smart` | any | `smart` | none |
 | `pmr/balanced` | any | `balanced` | none |
 | `pmr/small` | any | `small` | none |
-| `key == lastRouterSelected` | frontier/balanced/small | unchanged | **stay managed** (this was our own switch) |
-| anything else | frontier/balanced/small | `manual` | **do nothing, ever after** |
+| `key == lastRouterSelected` | frontier/smart/balanced/small/free | unchanged | **stay managed** (this was our own switch) |
+| anything else | frontier/smart/balanced/small/free | `manual` | **do nothing, ever after** |
 | anything | `manual` | `manual` | no action |
 | anything | `manual` | `manual` | (only a `pmr/*` selection re-enters managed mode) |
 
@@ -160,6 +164,7 @@ See [the provider-error investigation](investigations/provider-error-recovery-20
 ## 7. Multica mapping
 
 - Frontier agent → `model: pmr/frontier`
+- Smart agent → `model: pmr/smart`
 - Balanced agent → `model: pmr/balanced`
 - Small agent → `model: pmr/small`
 - Pinned agent → `model: anthropic/claude-sonnet-5` (etc.) — no bootstrap mappings.

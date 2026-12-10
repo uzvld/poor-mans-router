@@ -60,6 +60,7 @@ function harness(models: unknown[], currentModel: unknown) {
 const sonnet = { provider: 'anthropic', id: 'claude-sonnet-5', cost: { input: 2, output: 10 } };
 const kiloFree = { provider: 'kilo', id: 'deepseek/deepseek-v4-flash-0731:free', cost: { input: 0, output: 0 } };
 const virtualBalanced = { provider: 'pmr', id: 'balanced', cost: { input: 0, output: 0 } };
+const virtualSmart = { provider: 'pmr', id: 'smart', cost: { input: 0, output: 0 } };
 
 async function startSession(h: ReturnType<typeof harness>): Promise<void> {
   for (const h2 of h.handlers.get('session_start')!) await h2({}, h.ctx);
@@ -85,6 +86,26 @@ test('cold start on pmr/balanced switches to the ladder winner before first work
   assert.equal(h.setModelCalls[0].id, kiloFree.id);
   const marker = h.notifications.find((n) => n.text.startsWith('[omp:pmr] '));
   assert.ok(marker, 'expected an [omp:pmr] marker for the bootstrap switch');
+});
+
+test('cold start on pmr/smart switches to the smart ladder winner, stays managed, then a manual pick leaves (N3, N4)', async () => {
+  const h = harness([sonnet, kiloFree, virtualSmart], virtualSmart);
+  await startSession(h);
+  await turn(h);
+  // Smart ladder on this registry: sonnet reaches best-available (rung 4) while the
+  // free kilo route is only healthy-free (rung 5), so smart picks sonnet — unlike
+  // pmr/balanced, which picks kiloFree through free-chinese-flash.
+  assert.equal(h.setModelCalls.length, 1);
+  assert.equal(h.setModelCalls[0].id, sonnet.id);
+  const marker = h.notifications.find((n) => n.text.startsWith('[omp:pmr] '));
+  assert.ok(marker, 'expected an [omp:pmr] marker for the pmr/smart bootstrap switch');
+  assert.match(marker!.text, /^\[omp:pmr\] pmr\/smart -> anthropic\/claude-sonnet-5 \(/);
+  await turn(h); // current == lastRouterSelected: stays managed, no extra switch
+  assert.equal(h.setModelCalls.length, 1);
+  h.setCurrent(kiloFree); // a concrete model the router did not pick
+  await turn(h);
+  await turn(h);
+  assert.equal(h.setModelCalls.length, 1, 'manual pick must flip the smart session to manual for good');
 });
 
 test('after a router switch the next turn stays managed (affinity through lastRouterSelected)', async () => {

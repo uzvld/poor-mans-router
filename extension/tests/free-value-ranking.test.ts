@@ -22,8 +22,8 @@ function agenticVsPopularRoutes() {
   return buildRoutes(models, {
     ompReports: [], codexbar: [], localState: {}, history: {},
     intel: {
-      'vendor-a/popular-model': { coding: 0.9, agentic: 0.2, popularity: 0.9 },
-      'vendor-b/agentic-model': { coding: 0.3, agentic: 0.95, popularity: 0.1 },
+      'vendor-a/popular-model': { coding: 0.95, agentic: 0.35, popularity: 0.95 },
+      'vendor-b/agentic-model': { coding: 0.35, agentic: 0.90, popularity: 0.05 },
     },
     reservePct: 10, now: LIVE_NOW,
   });

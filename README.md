@@ -32,11 +32,12 @@ Inside the comparator, the tie-break order depends on the mode's preference — 
 
 ## Opt-in, never automatic
 
-The router registers four **virtual models**. Selecting one is the only way to hand it the wheel:
+The router registers five **virtual models**. Selecting one is the only way to hand it the wheel:
 
 | Selector | Meaning |
 |---|---|
 | `pmr/frontier` | managed routing, frontier ladder |
+| `pmr/smart` | managed routing, smart ladder (between frontier and balanced) |
 | `pmr/balanced` | managed routing, balanced ladder |
 | `pmr/small` | managed routing, small ladder (cheap and fast, paid rungs included) |
 | `pmr/free` | managed routing, **free-only** ladder — never spends |
@@ -47,17 +48,18 @@ They appear in `/model` and work at cold start (`omp --model pmr/balanced`). Onc
 
 Manual mode only silences *this* extension. OMP's own `retry.modelFallback` still handles 429s for the active turn.
 
-For Multica-style spawners, set each agent's model to the tier it needs (`pmr/frontier`, `pmr/balanced`, `pmr/small`, `pmr/free`), or pin it to a concrete model to opt that agent out. No bootstrap mappings.
+For Multica-style spawners, set each agent's model to the tier it needs (`pmr/frontier`, `pmr/smart`, `pmr/balanced`, `pmr/small`, `pmr/free`), or pin it to a concrete model to opt that agent out. No bootstrap mappings.
 
 If a request ever reaches the virtual provider itself — meaning the router failed to switch away — the turn is aborted locally with a loud error instead of retrying against an unroutable endpoint.
 
-## The four ladders
+## The five ladders
 
 Each mode owns an ordered **class ladder**; the first class with a healthy candidate wins. Lower classes are never consulted while a higher class has a healthy route.
 
 | Mode | Ladder (first match wins) |
 |---|---|
-| **Frontier** | `fable-sub → astra-sub → opus-sub → opus-ish-sub → strong-flash-sub → strong-chinese → best-free` |
+| **Frontier** | `fable-sub → astra-sub → opus-sub → opus-ish-sub → strong-flash-sub → strong-chinese → mistral-strong → best-free` |
+| **Smart** | `opus-ish-sub → strong-flash-sub → sonnet-sub → luna-sub → strong-chinese → mistral-strong → best-available → healthy-free` |
 | **Balanced** | `sonnet-sub → luna-sub → chinese-flash-payg → free-chinese-flash → best-available → healthy-free` |
 | **Small** | `cheap-sub → cheap-flash → healthy-free-fast` |
 | **Free** | `best-free → free-chinese-flash → healthy-free-fast → healthy-free` |

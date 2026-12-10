@@ -25,6 +25,7 @@ test('decorates semantic classes from route economics without provider allowlist
 test('default policy preserves the agreed tier class order', () => {
   assert.deepEqual(DEFAULT_POLICY.tiers.frontier.classes.slice(0, 3), ['fable-sub', 'astra-sub', 'opus-sub']);
   assert.deepEqual(DEFAULT_POLICY.tiers.balanced.classes.slice(0, 3), ['sonnet-sub', 'luna-sub', 'chinese-flash-payg']);
+  assert.deepEqual(DEFAULT_POLICY.tiers.smart.classes, ['opus-ish-sub', 'strong-flash-sub', 'sonnet-sub', 'luna-sub', 'strong-chinese', 'mistral-strong', 'best-available', 'healthy-free']);
   assert.deepEqual(DEFAULT_POLICY.tiers.small.classes, ['cheap-sub', 'cheap-flash', 'healthy-free-fast']);
 });
 

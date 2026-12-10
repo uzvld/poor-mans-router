@@ -12,6 +12,7 @@ import {
 test('virtual selector keys map to their routing modes', () => {
   assert.equal(virtualModeForModelKey('pmr/frontier'), 'frontier');
   assert.equal(virtualModeForModelKey('pmr/balanced'), 'balanced');
+  assert.equal(virtualModeForModelKey('pmr/smart'), 'smart');
   assert.equal(virtualModeForModelKey('pmr/small'), 'small');
   assert.equal(virtualModeForModelKey('anthropic/claude-sonnet-5'), undefined);
   assert.equal(virtualModeForModelKey(undefined), undefined);
@@ -38,7 +39,7 @@ test('manual mode never re-activates except through a router/* selection', () =>
   assert.equal(resolveModeTransition('manual', 'anthropic/claude-sonnet-5', undefined), 'manual');
 });
 
-test('provider registration passes the fail-closed config and all four models', () => {
+test('provider registration passes the fail-closed config and all five models', () => {
   const calls: Array<{ name: string; config: Record<string, unknown>; sourceId: string }> = [];
   const pi = {
     registerProvider(name: string, config: Record<string, unknown>, sourceId: string) {
@@ -53,10 +54,10 @@ test('provider registration passes the fail-closed config and all four models', 
   assert.equal(calls[0].config.apiKey, PLACEHOLDER_API_KEY);
   assert.equal(PLACEHOLDER_API_KEY.includes('sk-'), false, 'placeholder must never look like a credential');
   const models = calls[0].config.models as Array<{ id: string; api: string; supportsTools: boolean }>;
-  assert.deepEqual(models.map((m) => m.id), ['frontier', 'balanced', 'small', 'free']);
+  assert.deepEqual(models.map((m) => m.id), ['frontier', 'smart', 'balanced', 'small', 'free']);
   for (const m of models) {
     assert.equal(m.api, 'openai-completions');
     assert.equal(m.supportsTools, true);
   }
-  assert.deepEqual(VIRTUAL_MODELS.map((m) => m.id), ['frontier', 'balanced', 'small', 'free']);
+  assert.deepEqual(VIRTUAL_MODELS.map((m) => m.id), ['frontier', 'smart', 'balanced', 'small', 'free']);
 });

@@ -11,10 +11,10 @@ import { allowDrainingForTier } from '../runtime.ts';
 import { selectForTier, buildRoutes } from '../ranking.ts';
 import adaptiveRouter from '../index.ts';
 
-test('the picker shows four pmr selectors', () => {
+test('the picker shows five pmr selectors', () => {
   assert.equal(VIRTUAL_PROVIDER, 'pmr');
-  assert.deepEqual(VIRTUAL_MODELS.map((m) => m.id), ['frontier', 'balanced', 'small', 'free']);
-  for (const id of ['frontier', 'balanced', 'small', 'free']) {
+  assert.deepEqual(VIRTUAL_MODELS.map((m) => m.id), ['frontier', 'smart', 'balanced', 'small', 'free']);
+  for (const id of ['frontier', 'smart', 'balanced', 'small', 'free']) {
     assert.equal(virtualModeForModelKey(`pmr/${id}`), id);
   }
   assert.equal(virtualModeForModelKey('router/balanced'), undefined, 'the old provider name is gone');
@@ -79,13 +79,13 @@ test('the switch marker carries the pmr tag', async () => {
   assert.match(marker!, /^\[omp:pmr\] pmr\/free -> openrouter\/nvidia\/nemotron:free \(.+\)$/);
 });
 
-test('provider registration announces itself as pmr with four models', () => {
+test('provider registration announces itself as pmr with five models', () => {
   const calls: Array<{ name: string; config: Record<string, unknown> }> = [];
   registerVirtualRouterProvider({
     registerProvider(name: string, config: Record<string, unknown>) { calls.push({ name, config }); },
   });
   assert.equal(calls[0].name, 'pmr');
   const models = calls[0].config.models as Array<{ id: string; name: string }>;
-  assert.deepEqual(models.map((m) => m.id), ['frontier', 'balanced', 'small', 'free']);
-  assert.deepEqual(models.map((m) => m.name), ['PMR: Frontier', 'PMR: Balanced', 'PMR: Small', 'PMR: Free']);
+  assert.deepEqual(models.map((m) => m.id), ['frontier', 'smart', 'balanced', 'small', 'free']);
+  assert.deepEqual(models.map((m) => m.name), ['PMR: Frontier', 'PMR: Smart', 'PMR: Balanced', 'PMR: Small', 'PMR: Free']);
 });

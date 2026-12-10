@@ -4,7 +4,7 @@
 **Status:** Historical record. Ranking, class, and health semantics still apply.
 **The activation contract (which sessions the router touches) is superseded as of 2026-09-19** by
 [`spec-virtual-model-routing.md`](spec-virtual-model-routing.md): routing is opt-in via the virtual
-`router/frontier|balanced|small` models, and any manual selection of a concrete model opts the
+`pmr/frontier|smart|balanced|small|free` models, and any manual selection of a concrete model opts the
 session out. Every statement below about deriving a tier from `modelRoles` or an agent name
 describes removed behaviour.
 **Target:** oh-my-pi / `omp` with a small in-process extension; no external LLM proxy in the request path
@@ -16,7 +16,7 @@ Build a resilient, low-maintenance routing layer for multiple OMP agents that:
 - keeps native OMP retry, credential rotation, usage-aware fallback, role routing, and cooldown behavior;
 - chooses among subscription, PAYG, and free routes without hard-coding provider inventory;
 - prefers **cheapest healthy route → cheapest available route → best available route**;
-- respects three workload tiers: **frontier**, **balanced**, and **small**;
+- respects the workload tiers **frontier**, **smart** (between frontier and balanced), **balanced**, and **small**, plus the free-only `free` selector;
 - uses OMP usage as the primary quota authority, CodexBar as secondary telemetry, runtime provider errors as hard temporary vetoes, OMP history for reliability/latency, and OpenRouter Data API for quality/task-fit signals;
 - degrades gracefully instead of hitting a hard stop when quota/rate-limit runway is nearly exhausted;
 - survives provider/model additions and removals without requiring code changes.
@@ -431,8 +431,9 @@ Order:
 4. `opus-ish-sub`
 5. `strong-flash-sub`
 6. `strong-chinese`
-7. `best-free`
-8. graceful drain
+7. `mistral-strong`
+8. `best-free`
+9. graceful drain
 
 Intent examples:
 
@@ -442,8 +443,33 @@ Intent examples:
 - `opus-ish-sub`: other healthy subscription frontier models.
 - `strong-flash-sub`: strong fast subscription models.
 - `strong-chinese`: DeepSeek V4 Pro, GLM-class strong models, and future peers.
+- `mistral-strong`: Mistral Large/Medium, Devstral and Magistral strong models.
 
-### 8.2 Balanced
+### 8.2 Smart
+
+Order:
+
+1. `opus-ish-sub`
+2. `strong-flash-sub`
+3. `sonnet-sub`
+4. `luna-sub`
+5. `strong-chinese`
+6. `mistral-strong`
+7. `best-available`
+8. `healthy-free`
+9. graceful drain
+
+Intent: strong work below the apex subscription heads. Every subscription rung
+comes before the PAYG strong rungs (owner decision 2026-12-10): a free Sonnet or
+Luna subscription must not lose to a paid `strong-chinese` or `mistral-strong`
+route while subscription capacity is available. Smart deliberately has no
+`fable-sub`, `astra-sub` or `opus-sub` rung of its own — those are frontier's apex
+rungs; in smart they are reachable only through the `best-available` tail, after
+the PAYG strong rungs. Smart keeps balanced's facet weights (see §14.3) and, like
+balanced, quality preference with draining allowed; frontier alone is denied
+draining routes (see §8.5).
+
+### 8.3 Balanced
 
 Order:
 
@@ -457,7 +483,7 @@ Order:
 
 Examples include DeepSeek V4.1 Flash and GLM 5.3 Flash.
 
-### 8.3 Small
+### 8.4 Small
 
 Order:
 
@@ -468,13 +494,15 @@ Order:
 
 Examples include Haiku-class, Luna/Spark-class when available, cheap Chinese flash models, and healthy free fast routes.
 
-### 8.4 Pressure order
+### 8.5 Pressure order
 
-When shared capacity becomes scarce, stop admitting expensive new work in this order:
+Admission to degraded (`DRAINING`) capacity is decided per tier by
+`allowDrainingForTier` in `extension/runtime.ts`:
 
-```text
-frontier first → balanced next → small last
-```
+- `frontier`: never. Frontier is the only tier denied draining routes, so
+  frontier work is cut from scarce capacity first.
+- `smart`, `balanced`, `small`, `free`: admitted equally. The code makes no
+  smart-before-balanced distinction today.
 
 Do not kill an already-running task solely because it entered `DRAINING`. Prefer to finish the current atomic step and avoid new fan-out.
 
@@ -501,7 +529,18 @@ tiers:
     - class: opus-ish-sub
     - class: strong-flash-sub
     - class: strong-chinese
+    - class: mistral-strong
     - class: best-free
+
+  smart:
+    - class: opus-ish-sub
+    - class: strong-flash-sub
+    - class: sonnet-sub
+    - class: luna-sub
+    - class: strong-chinese
+    - class: mistral-strong
+    - class: best-available
+    - class: healthy-free
 
   balanced:
     - class: sonnet-sub
@@ -697,7 +736,7 @@ Data API may not:
 
 - mark a model healthy/unhealthy;
 - override a quota/cooldown veto;
-- move a model between frontier/balanced/small boundaries;
+- move a model between frontier/smart/balanced/small boundaries;
 - override explicit user class ordering.
 
 If Data API is unavailable, routing continues using OMP/CodexBar/local history.

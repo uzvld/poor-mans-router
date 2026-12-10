@@ -25,8 +25,9 @@ test('resource pressure is compact and driven by selected route health', () => {
   assert.equal(pressureForSelection({ route: { health: { state: 'AVAILABLE' } } } as any), 'normal');
 });
 
-test('frontier is cut from degraded new work before balanced and small', () => {
+test('frontier is cut from degraded new work before smart, balanced and small', () => {
   assert.equal(allowDrainingForTier('frontier'), false);
+  assert.equal(allowDrainingForTier('smart'), true);
   assert.equal(allowDrainingForTier('balanced'), true);
   assert.equal(allowDrainingForTier('small'), true);
 });
