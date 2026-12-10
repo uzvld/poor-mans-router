@@ -207,5 +207,5 @@ export function computeLadders(
     shared ?? profileClasses(perTier?.[tier] ?? []),
     previous[tier],
   );
-  return { frontier: ladder('frontier'), balanced: ladder('balanced'), small: ladder('small'), free: ladder('free') };
+  return { frontier: ladder('frontier'), smart: ladder('smart'), balanced: ladder('balanced'), small: ladder('small'), free: ladder('free') };
 }

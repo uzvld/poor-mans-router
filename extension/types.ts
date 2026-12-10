@@ -1,6 +1,6 @@
 import type { FacetWeights } from './bench-types.ts';
 
-export type Tier = 'frontier' | 'balanced' | 'small' | 'free';
+export type Tier = 'frontier' | 'smart' | 'balanced' | 'small' | 'free';
 export type RouteState = 'AVAILABLE' | 'DRAINING' | 'COOLDOWN';
 export type Freshness = 'FRESH' | 'STALE' | 'UNKNOWN';
 

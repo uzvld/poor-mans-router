@@ -6,10 +6,13 @@ import type { RouterPolicy, Tier } from './types.ts';
  * How much each benchmark facet counts in a tier (coding / agentic / general). Frontier is hard agentic
  * work, balanced is strong work at a fair price (the price is already decided by class economics), small
  * is speed and price with the benchmark only breaking ties; `free` keeps balanced's weights and its own
- * value preference (docs/design.md §10.1). Judgment, not measurement: policy.yml overrides them.
+ * value preference (docs/design.md §10.1). Smart, between frontier and balanced, keeps balanced's
+ * weights: strong-frontier classes, but a balanced tail rather than a second apex tier. Judgment, not
+ * measurement: policy.yml overrides them.
  */
 export const DEFAULT_WEIGHTS: Record<Tier, FacetWeights> = {
   frontier: { coding: 0.4, agentic: 0.45, general: 0.15 },
+  smart: { coding: 0.45, agentic: 0.35, general: 0.2 },
   balanced: { coding: 0.45, agentic: 0.35, general: 0.2 },
   small: { coding: 0.4, agentic: 0.2, general: 0.4 },
   free: { coding: 0.45, agentic: 0.35, general: 0.2 },
@@ -18,6 +21,7 @@ export const DEFAULT_WEIGHTS: Record<Tier, FacetWeights> = {
 export const DEFAULT_POLICY: RouterPolicy = {
   tiers: {
     frontier: { classes: ['fable-sub', 'astra-sub', 'opus-sub', 'opus-ish-sub', 'strong-flash-sub', 'strong-chinese', 'best-free'] },
+    smart: { classes: ['opus-ish-sub', 'strong-flash-sub', 'strong-chinese', 'best-available', 'healthy-free'] },
     balanced: { classes: ['sonnet-sub', 'luna-sub', 'chinese-flash-payg', 'free-chinese-flash', 'best-available', 'healthy-free'] },
     small: { classes: ['cheap-sub', 'cheap-flash', 'healthy-free-fast'] },
     // Free-only by contract: the selector promises no spend, so no paid rung here.
@@ -128,10 +132,11 @@ export function normalizePolicy(raw: unknown): RouterPolicy {
   return {
     tiers: {
       frontier: { classes: classesOf('frontier') },
+      smart: { classes: classesOf('smart') },
       balanced: { classes: classesOf('balanced') },
       small: { classes: classesOf('small') },
       free: { classes: classesOf('free') },
     },
-    weights: { frontier: weightsFor('frontier'), balanced: weightsFor('balanced'), small: weightsFor('small'), free: weightsFor('free') },
+    weights: { frontier: weightsFor('frontier'), smart: weightsFor('smart'), balanced: weightsFor('balanced'), small: weightsFor('small'), free: weightsFor('free') },
   };
 }

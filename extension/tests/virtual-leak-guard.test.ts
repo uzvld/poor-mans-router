@@ -45,6 +45,16 @@ test('a provider request issued while still on pmr/* aborts the turn with a loud
   assert.equal(notice!.level, 'error');
 });
 
+test('a provider request issued while still on pmr/smart aborts the turn (N2)', async () => {
+  const h = harness({ provider: 'pmr', id: 'smart' });
+  const handler = h.handlers.get('before_provider_request')?.[0];
+  assert.ok(handler, 'guard handler must be registered');
+  const result = await handler({ type: 'before_provider_request', payload: { body: { model: 'smart', messages: [] } } }, h.ctx);
+  assert.equal(result, undefined, 'the guard must not rewrite the payload');
+  assert.equal(h.abortCount(), 1, 'ctx.abort() must fire for pmr/smart too');
+  assert.match(h.notifications.at(-1)!.text, /pmr: virtual model leaked/);
+});
+
 test('requests for real providers pass through untouched', async () => {
   const h = harness({ provider: 'anthropic', id: 'claude-sonnet-5' });
   const handler = h.handlers.get('before_provider_request')![0];

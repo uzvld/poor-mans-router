@@ -4,7 +4,7 @@
 **Status:** Historical record. Ranking, class, and health semantics still apply.
 **The activation contract (which sessions the router touches) is superseded as of 2026-09-19** by
 [`spec-virtual-model-routing.md`](spec-virtual-model-routing.md): routing is opt-in via the virtual
-`router/frontier|balanced|small` models, and any manual selection of a concrete model opts the
+`pmr/frontier|smart|balanced|small|free` models, and any manual selection of a concrete model opts the
 session out. Every statement below about deriving a tier from `modelRoles` or an agent name
 describes removed behaviour.
 **Target:** oh-my-pi / `omp` with a small in-process extension; no external LLM proxy in the request path
@@ -16,7 +16,7 @@ Build a resilient, low-maintenance routing layer for multiple OMP agents that:
 - keeps native OMP retry, credential rotation, usage-aware fallback, role routing, and cooldown behavior;
 - chooses among subscription, PAYG, and free routes without hard-coding provider inventory;
 - prefers **cheapest healthy route → cheapest available route → best available route**;
-- respects three workload tiers: **frontier**, **balanced**, and **small**;
+- respects the workload tiers **frontier**, **smart** (between frontier and balanced), **balanced**, and **small**, plus the free-only `free` selector;
 - uses OMP usage as the primary quota authority, CodexBar as secondary telemetry, runtime provider errors as hard temporary vetoes, OMP history for reliability/latency, and OpenRouter Data API for quality/task-fit signals;
 - degrades gracefully instead of hitting a hard stop when quota/rate-limit runway is nearly exhausted;
 - survives provider/model additions and removals without requiring code changes.
@@ -443,7 +443,25 @@ Intent examples:
 - `strong-flash-sub`: strong fast subscription models.
 - `strong-chinese`: DeepSeek V4 Pro, GLM-class strong models, and future peers.
 
-### 8.2 Balanced
+### 8.2 Smart
+
+Order:
+
+1. `opus-ish-sub`
+2. `strong-flash-sub`
+3. `strong-chinese`
+4. `best-available`
+5. `healthy-free`
+6. graceful drain
+
+Intent: strong work below the apex subscription heads. Smart reuses frontier's lower subscription
+rungs, then falls through the balanced tail by economics. It deliberately has no `fable-sub`,
+`astra-sub`, `opus-sub` or `sonnet-sub` rung of its own: those routes can still be reached only
+through the `best-available` catch-all tail, exactly as in balanced. Smart keeps balanced's facet
+weights (see §14.3) and, like balanced, quality preference with draining allowed; frontier alone is
+cut from degraded capacity first (see §8.5).
+
+### 8.3 Balanced
 
 Order:
 
@@ -457,7 +475,7 @@ Order:
 
 Examples include DeepSeek V4.1 Flash and GLM 5.3 Flash.
 
-### 8.3 Small
+### 8.4 Small
 
 Order:
 
@@ -468,12 +486,12 @@ Order:
 
 Examples include Haiku-class, Luna/Spark-class when available, cheap Chinese flash models, and healthy free fast routes.
 
-### 8.4 Pressure order
+### 8.5 Pressure order
 
 When shared capacity becomes scarce, stop admitting expensive new work in this order:
 
 ```text
-frontier first → balanced next → small last
+frontier first → smart next → balanced next → small last
 ```
 
 Do not kill an already-running task solely because it entered `DRAINING`. Prefer to finish the current atomic step and avoid new fan-out.
@@ -502,6 +520,13 @@ tiers:
     - class: strong-flash-sub
     - class: strong-chinese
     - class: best-free
+
+  smart:
+    - class: opus-ish-sub
+    - class: strong-flash-sub
+    - class: strong-chinese
+    - class: best-available
+    - class: healthy-free
 
   balanced:
     - class: sonnet-sub
@@ -697,7 +722,7 @@ Data API may not:
 
 - mark a model healthy/unhealthy;
 - override a quota/cooldown veto;
-- move a model between frontier/balanced/small boundaries;
+- move a model between frontier/smart/balanced/small boundaries;
 - override explicit user class ordering.
 
 If Data API is unavailable, routing continues using OMP/CodexBar/local history.
