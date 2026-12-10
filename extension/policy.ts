@@ -31,6 +31,16 @@ export interface RouteEconomics {
   subscriptionLike: boolean;
 }
 
+/**
+ * Free is decided by the selector, not by price (I6): a trailing `:free`, a `-free`
+ * suffix (`opencode-go/muse-ember-1.1-free`), a `/free` segment, or an `auto-free`
+ * alias. Single source for `classifyModelId` and `buildRoutes` so the two cannot drift.
+ */
+export function isFreeSelector(selector: string): boolean {
+  const s = selector.toLowerCase();
+  return s.endsWith(':free') || s.endsWith('-free') || s.includes('/free') || s.includes('auto-free');
+}
+
 export function classifyModelId(selector: string): string[] {
   const s = selector.toLowerCase().replace(/^~/, '');
   const out = new Set<string>();
@@ -68,7 +78,7 @@ export function classifyModelId(selector: string): string[] {
     out.add('strong-chinese');
   }
 
-  if (s.endsWith(':free') || s.includes('/free') || s.includes('auto-free')) out.add('free');
+  if (isFreeSelector(s)) out.add('free');
   return [...out];
 }
 

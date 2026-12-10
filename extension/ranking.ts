@@ -6,7 +6,7 @@ import type { HistoryMap } from './history.ts';
 import type { IntelMap } from './openrouter-intel.ts';
 import { buildIntelLookup, canonicalModelSlug, intelMatchForRoute, type IntelMatch } from './openrouter-intel.ts';
 import { benchmarkPower } from './rungs.ts';
-import { classifyModelId, decorateClasses, DEFAULT_WEIGHTS } from './policy.ts';
+import { classifyModelId, decorateClasses, isFreeSelector, DEFAULT_WEIGHTS } from './policy.ts';
 import { evaluateRouteHealth } from './health.ts';
 
 const MIX = { input: 1.0, output: 0.35, cacheRead: 4.0, cacheWrite: 0.05 };
@@ -243,11 +243,6 @@ export interface BuildRoutesInputs {
   weights?: FacetWeights;
 }
 
-function freeFromSelector(selector: string): boolean {
-  const s = selector.toLowerCase();
-  return s.endsWith(':free') || s.includes('/free') || s.includes('auto-free');
-}
-
 // Reliability of a route with no history is UNKNOWN, not good. The prior must sit
 // at/below any plausible measured value so an untested sibling can never outrank a
 // route we have actually exercised merely because it has no failures on record.
@@ -480,7 +475,7 @@ export function buildRoutes(models: OmpModelLike[], input: BuildRoutesInputs): N
   return catalog.map((model, index) => {
     const selector = model.selector ?? `${model.provider}/${model.id}`;
     const key = `${model.provider}/${model.id}`;
-    const free = freeFromSelector(selector) || classifyModelId(selector).includes('free');
+    const free = isFreeSelector(selector);
     const subscriptionLike = !free && subscriptionProviders.has(model.provider);
     const baseClasses = classifyModelId(selector);
     const classes = decorateClasses(baseClasses, { free, subscriptionLike });
