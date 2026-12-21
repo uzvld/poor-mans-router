@@ -72,14 +72,20 @@ The shipped class order is the fallback in [`extension/policy.yml`](extension/po
 
 Route health is decided per **provider + model + quota window**, in this precedence:
 
-1. **Local runtime cooldown** — a real 429 / quota error seen in this session. Hard veto until `Retry-After` expires.
-2. **OMP usage** (`omp usage --json`) — the authoritative capacity signal. Exhausted window → `COOLDOWN`; inside the reserve (default 10 %) → `DRAINING`; otherwise `AVAILABLE`. Tier-scoped windows (e.g. a Fable-only weekly meter) only affect models of that tier.
-3. **CodexBar** — used only when OMP has no report for the provider. Pace forecasts (`willLastToReset=false`) may mark a route `DRAINING`; a zero paid wallet blocks paid routes on OpenRouter/Kilo but never free ones.
-4. **No telemetry** — `AVAILABLE`, freshness `UNKNOWN`.
+1. **Local runtime cooldown** — a real provider 429, quota error, or recognized route failure observed by PMR. Hard veto until the hinted or bounded cooldown expires, regardless of telemetry freshness.
+2. **OMP usage** (`omp usage --json`) — the authoritative capacity signal. Exhausted window → `COOLDOWN`; inside the reserve (default 10 %) → `DRAINING`; otherwise `AVAILABLE`. Family-scoped windows only affect matching model families, and independent accounts are evaluated separately.
+3. **CodexBar** — used when OMP has no fresh capacity verdict for the provider. Pace forecasts (`willLastToReset=false`) may mark a route `DRAINING`; a zero paid wallet blocks paid routes on OpenRouter/Kilo but never free ones.
+4. **No telemetry** — `AVAILABLE`, freshness `UNKNOWN`. Stale measurements are `STALE` and do not create a fresh veto or a fresh healthy verdict.
+
+Every OMP/CodexBar row has its own measurement timestamp. Rows older than 15 minutes (with 60 seconds of allowed clock skew) are not refreshed by reading or rewriting the cache. Missing timestamps stay unknown. A reset deadline is used only when every exhausted account has a confirmed future reset; incomplete sibling data fails open as `UNKNOWN` rather than blocking an independent subscription.
+
+Permanent model failures use a provider-scoped eligibility identity, so dated, undated, dotted, and dashed aliases cannot retry the same retired model. Route-scoped quota cooldowns, economic variants, distinct SKUs, and other providers do not inherit that veto. Model age alone never excludes a route.
 
 A fresh, healthy OMP verdict always outranks a CodexBar burn-rate *forecast*. That rule exists because of [a real bug](docs/investigations/bug-d-sonnet-subscription-root-cause.md) where a pessimistic weekly forecast hid a 99 %-remaining Sonnet subscription behind a free DeepSeek route.
 
 ## Inside a class
+
+Within each class, `AVAILABLE` routes with `FRESH` health are considered first. If none exists, `AVAILABLE` routes with `UNKNOWN` or `STALE` health fail open; `COOLDOWN` routes are never candidates. Class order still dominates across classes, and `DRAINING` routes are admitted only by the existing tier-level draining pass. A real success within the 15-minute freshness window can promote an unknown or stale route when it is newer than the available provider evidence; it never clears an active cooldown.
 
 When several routes share the winning class:
 
@@ -131,7 +137,7 @@ Restart `omp`. After the first turn, `/route-status` shows the decision.
 
 ### Optional
 
-- **CodexBar** — install it for pace/wallet telemetry. The extension tries `http://127.0.0.1:8080/usage` first, then the `codexbar` CLI.
+- **CodexBar** — install it for pace/wallet telemetry. The extension tries `http://127.0.0.1:8080/usage` first, then the `codexbar` CLI. CLI fallback is single-flight across OMP processes; an unavailable source degrades to cached or unknown telemetry rather than proving exhaustion.
 - **OpenRouter intel** — quality/agentic benchmarks and traffic rankings are fetched from the OpenRouter Data API using the `openrouter` credential OMP already holds. No key is copied or stored by this project.
 - **Benchmark snapshots** — besides Artificial Analysis, the router reads Epoch AI, LMArena and BenchLM (all keyless), keeps a dated snapshot of each (`state.bench.json`, 30 per source, refreshed when older than 24 h, never on the turn path), puts them on one scale and blends them. A source whose scale moved (Artificial Analysis re-based its index on 2026-10-11 → 2026-10-30) is detected and never mixed with its old values; a model whose LMArena rating falls against the field loses up to 0.015 of quality. Tiers stay price groups; `weights:` in `policy.yml` say what coding, agentic and general strength count for in each. See [`docs/superpowers/specs/2026-10-30-benchmark-snapshots-design.md`](docs/superpowers/specs/2026-10-30-benchmark-snapshots-design.md).
 - **Emergency fallback chains** — [`config/fallback-chains.example.yml`](config/fallback-chains.example.yml) is a starting point for `retry.fallbackChains`. Review against `omp models --json` before merging.
@@ -146,12 +152,13 @@ extension/          the OMP extension (TypeScript, loaded by Bun)
   policy.ts/.yml      class ladders, model-id classification, fallback order
   ranking.ts          buildRoutes · selectForTier · in-class comparators
   rungs.ts            snapshot-derived ladder order with policy fallback
-  health.ts           AVAILABLE / DRAINING / COOLDOWN from telemetry
-  telemetry.ts        omp usage + CodexBar normalisation
+  health.ts           AVAILABLE / DRAINING / COOLDOWN from fresh telemetry and runtime vetoes
+  model-identity.ts   provider-scoped model eligibility aliases
+  telemetry.ts        omp usage + CodexBar normalisation and shared CLI fallback
   history.ts          omp stats → reliability / TTFT / throughput
   openrouter-intel.ts OpenRouter Data API → quality scores
   bench-*.ts          benchmark sources (AA, Epoch, LMArena, BenchLM), snapshot store, re-base detection, blend and nerf penalty
-  state.ts            persisted per-route cooldowns and telemetry (state.json), the OpenRouter intel snapshot (state.intel.json) and the benchmark snapshots (state.bench.json), all gitignored
+  state.ts            serialized cross-process cooldown/telemetry merges (state.json), the OpenRouter intel snapshot (state.intel.json) and the benchmark snapshots (state.bench.json), all gitignored
   compaction-guard.ts holds a switch that would strand a remote compaction (BUG C)
   tests/              bun test — 369 tests, run from extension/ (exclude macOS ._* sidecars)
 hermes/omp-bridge/  the Hermes model-provider bridge (Python) — thin host over

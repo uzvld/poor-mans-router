@@ -3,6 +3,7 @@ import type { FacetWeights } from './bench-types.ts';
 export type Tier = 'frontier' | 'smart' | 'balanced' | 'small' | 'free';
 export type RouteState = 'AVAILABLE' | 'DRAINING' | 'COOLDOWN';
 export type Freshness = 'FRESH' | 'STALE' | 'UNKNOWN';
+export type HealthScope = 'model' | 'account' | 'subscription' | 'provider' | 'route';
 
 export interface PriceVector {
   input?: number;
@@ -14,6 +15,7 @@ export interface PriceVector {
 export interface RouteHealth {
   state: RouteState;
   freshness: Freshness;
+  scope?: HealthScope;
   cooldownUntil?: number;
   reason?: string;
   lastSuccessAt?: number;

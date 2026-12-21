@@ -1,7 +1,10 @@
-import type { RouteHealth } from './types.ts';
+import type { HealthScope, RouteHealth } from './types.ts';
 import type { CodexBarUsage, OmpCredentialUsage, UsageWindow } from './telemetry.ts';
+import { modelEligibilityKey } from './model-identity.ts';
+import { classifyModelId } from './policy.ts';
 
 export interface LocalRouteState {
+  scope?: HealthScope;
   cooldownUntil?: number;
   reason?: string;
   lastSuccessAt?: number;
@@ -20,19 +23,34 @@ export interface HealthInputs {
   local?: LocalRouteState;
   reservePct: number;
   now: number;
+  telemetryMaxAgeMs?: number;
 }
 
-function modelTier(modelId: string): string | undefined {
-  const id = modelId.toLowerCase();
-  if (id.includes('fable')) return 'fable';
-  return undefined;
+export function resolveLocalRouteState(
+  localState: Record<string, LocalRouteState | undefined>,
+  provider: string,
+  modelId: string,
+  now: number,
+): LocalRouteState | undefined {
+  const key = `${provider}/${modelId}`;
+  const exact = localState[key];
+  let selected = exact?.cooldownUntil && exact.cooldownUntil > now ? exact : undefined;
+  const identity = modelEligibilityKey(provider, modelId);
+  for (const [candidateKey, state] of Object.entries(localState)) {
+    if (candidateKey === key || state?.scope !== 'model' || !state.cooldownUntil || state.cooldownUntil <= now) continue;
+    const separator = candidateKey.indexOf('/');
+    if (separator < 0 || candidateKey.slice(0, separator) !== provider) continue;
+    if (modelEligibilityKey(provider, candidateKey.slice(separator + 1)) !== identity) continue;
+    if (!selected || state.cooldownUntil > (selected.cooldownUntil ?? 0)) selected = state;
+  }
+  return selected ?? exact;
 }
 
 function relevantWindows(report: OmpCredentialUsage, route: RouteDescriptor): UsageWindow[] {
-  const tier = modelTier(route.modelId);
+  const families = new Set(classifyModelId(route.modelId));
   return report.windows.filter((window) => {
     if (window.shared) return true;
-    if (window.tier) return !!tier && window.tier.toLowerCase() === tier;
+    if (window.tier) return families.has(window.tier.toLowerCase());
     return true;
   });
 }
@@ -51,65 +69,137 @@ function credentialReadyAt(windows: UsageWindow[], now: number): number | undefi
   return resets.length === exhausted.length ? Math.max(...resets) : undefined;
 }
 
-function reportQuality(report: OmpCredentialUsage, route: RouteDescriptor, reserveFraction: number, now: number) {
+interface ReportQuality {
+  observed: boolean;
+  usable: boolean;
+  healthy: boolean;
+  unknown: boolean;
+  readyAt: number | undefined;
+  scope?: HealthScope;
+}
+
+function reportQuality(report: OmpCredentialUsage, route: RouteDescriptor, reserveFraction: number, now: number): ReportQuality {
   const windows = relevantWindows(report, route);
-  if (!windows.length) return { usable: true, healthy: true, unknown: true };
+  if (!windows.length) return { observed: false, usable: true, healthy: true, unknown: true, readyAt: undefined };
   const exhausted = windows.some(isExhausted);
-  if (exhausted) return { usable: false, healthy: false, readyAt: credentialReadyAt(windows, now), unknown: false };
+  if (exhausted) {
+    return {
+      observed: true,
+      usable: false,
+      healthy: false,
+      readyAt: credentialReadyAt(windows, now),
+      unknown: false,
+      scope: windows.some((window) => isExhausted(window) && window.tier) ? 'model' : 'account',
+    };
+  }
 
   const knownRemaining = windows
     .map((w) => w.remainingFraction)
     .filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+  const statusKnown = windows.some((w) => typeof w.status === 'string' && w.status.length > 0);
+  const unknown = knownRemaining.length === 0 && !statusKnown;
   const healthy = knownRemaining.length === 0 || knownRemaining.every((x) => x > reserveFraction);
-  return { usable: true, healthy, unknown: knownRemaining.length === 0 };
+  return {
+    observed: !unknown,
+    usable: true,
+    healthy,
+    unknown,
+    readyAt: undefined,
+    scope: windows.some((window) => window.tier) ? 'model' : 'account',
+  };
+}
+
+const DEFAULT_TELEMETRY_MAX_AGE_MS = 15 * 60_000;
+const TELEMETRY_CLOCK_SKEW_MS = 60_000;
+
+function isFreshMeasurement(fetchedAt: number, now: number, maxAgeMs: number): boolean {
+  return Number.isFinite(fetchedAt) && fetchedAt > 0 && fetchedAt <= now + TELEMETRY_CLOCK_SKEW_MS && now - fetchedAt <= maxAgeMs;
+}
+
+function withLocal(
+  health: RouteHealth,
+  local: LocalRouteState | undefined,
+  now: number,
+  maxAgeMs: number,
+  evidenceAt: number,
+): RouteHealth {
+  const merged = { ...health, lastSuccessAt: local?.lastSuccessAt, lastFailureAt: local?.lastFailureAt };
+  const successAt = local?.lastSuccessAt;
+  if (
+    merged.state === 'AVAILABLE'
+    && merged.freshness !== 'FRESH'
+    && typeof successAt === 'number'
+    && successAt >= evidenceAt
+    && isFreshMeasurement(successAt, now, maxAgeMs)
+  ) {
+    return { ...merged, freshness: 'FRESH' };
+  }
+  return merged;
 }
 
 function matchingCodexBar(provider: string, rows: CodexBarUsage[]): CodexBarUsage[] {
   return rows.filter((row) => row.provider === provider && row.telemetryAvailable);
 }
 
-function combineCodexBar(route: RouteDescriptor, rows: CodexBarUsage[], now: number, respectPaidBalance = true): RouteHealth | undefined {
+function combineCodexBar(
+  route: RouteDescriptor,
+  rows: CodexBarUsage[],
+  now: number,
+  maxAgeMs: number,
+  respectPaidBalance = true,
+): RouteHealth | undefined {
   const matching = matchingCodexBar(route.provider, rows);
   if (!matching.length) return undefined;
-
-  // Free routes on paid aggregators are not blocked merely because the paid wallet/pass is empty.
+  const fresh = matching.filter((row) => isFreshMeasurement(row.fetchedAt, now, maxAgeMs));
+  if (!fresh.length) return { state: 'AVAILABLE', freshness: 'STALE', reason: 'stale CodexBar telemetry ignored' };
+  const complete = fresh.length === matching.length;
   const walletIndependentFree = route.free && (route.provider === 'openrouter' || route.provider === 'kilo');
+
   if (respectPaidBalance && !route.free) {
-    const balances = matching.filter((x) => x.paidBalanceKnown).map((x) => x.paidBalanceUsd ?? 0);
-    if (balances.length && balances.every((balance) => balance <= 0)) {
-      return { state: 'COOLDOWN', freshness: 'FRESH', reason: 'paid balance exhausted' };
+    const balances = fresh.filter((x) => x.paidBalanceKnown).map((x) => x.paidBalanceUsd ?? 0);
+    if (complete && balances.length && balances.every((balance) => balance <= 0)) {
+      return { state: 'COOLDOWN', freshness: 'FRESH', scope: 'provider', reason: 'paid balance exhausted' };
     }
   }
 
   if (!walletIndependentFree) {
-    const usable = matching.filter((x) => !x.exhausted);
-    if (!usable.length && matching.some((x) => x.exhausted)) {
-      const resets = matching
+    const exhausted = fresh.filter((x) => x.exhausted);
+    const usable = fresh.filter((x) => !x.exhausted);
+    if (exhausted.length && !usable.length) {
+      if (!complete) {
+        return {
+          state: 'AVAILABLE',
+          freshness: 'UNKNOWN',
+          scope: 'account',
+          reason: 'some CodexBar credentials are exhausted; other telemetry is stale',
+        };
+      }
+      const resets = exhausted
         .map((x) => x.blockedUntil)
         .filter((x): x is number => typeof x === 'number' && x > now);
-      // A spent prepaid balance clears on a manual top-up, not on an allowance reset,
-      // so it must not borrow another window's date.
-      const balanceExhausted = matching.some((x) => x.exhausted && x.exhaustionScope === 'balance');
+      const balanceExhausted = exhausted.some((x) => x.exhaustionScope === 'balance');
       return {
         state: 'COOLDOWN',
         freshness: 'FRESH',
-        cooldownUntil: resets.length ? Math.min(...resets) : undefined,
+        scope: balanceExhausted ? 'provider' : 'subscription',
+        cooldownUntil: resets.length === exhausted.length ? Math.min(...resets) : undefined,
         reason: balanceExhausted ? 'CodexBar prepaid balance exhausted' : 'CodexBar quota exhausted',
       };
     }
   }
 
-  const drainingRow = matching.find((x) => x.draining);
+  const drainingRow = fresh.find((x) => !x.exhausted && x.draining);
   if (drainingRow) {
     return {
       state: 'DRAINING',
       freshness: 'FRESH',
+      scope: drainingRow.drainingScope === 'balance' ? 'provider' : 'subscription',
       reason: drainingRow.drainingScope === 'balance'
         ? 'CodexBar pace will exhaust the prepaid balance'
         : 'CodexBar pace will not last to reset',
     };
   }
-  return { state: 'AVAILABLE', freshness: 'FRESH' };
+  return { state: 'AVAILABLE', freshness: 'FRESH', scope: 'subscription' };
 }
 
 export function evaluateRouteHealth(route: RouteDescriptor, input: HealthInputs): RouteHealth {
@@ -118,6 +208,7 @@ export function evaluateRouteHealth(route: RouteDescriptor, input: HealthInputs)
     return {
       state: 'COOLDOWN',
       freshness: 'FRESH',
+      scope: local.scope,
       cooldownUntil: local.cooldownUntil,
       reason: local.reason ?? 'runtime cooldown',
       lastSuccessAt: local.lastSuccessAt,
@@ -125,60 +216,69 @@ export function evaluateRouteHealth(route: RouteDescriptor, input: HealthInputs)
     };
   }
 
+  const maxAgeMs = input.telemetryMaxAgeMs ?? DEFAULT_TELEMETRY_MAX_AGE_MS;
   const providerReports = input.ompReports.filter((r) => r.provider === route.provider);
-  if (providerReports.length) {
-    const reserve = input.reservePct / 100;
-    const results = providerReports.map((report) => reportQuality(report, route, reserve, input.now));
-    const usable = results.filter((r) => r.usable);
+  const evidenceAt = Math.max(
+    0,
+    ...providerReports.map((report) => report.fetchedAt),
+    ...input.codexbar
+      .filter((row) => row.provider === route.provider && row.telemetryAvailable)
+      .map((row) => row.fetchedAt),
+  );
+  const withEvidence = (health: RouteHealth): RouteHealth => withLocal(health, local, input.now, maxAgeMs, evidenceAt);
+  const freshReports = providerReports.filter((report) => isFreshMeasurement(report.fetchedAt, input.now, maxAgeMs));
+  const results = freshReports.map((report) => reportQuality(report, route, input.reservePct / 100, input.now));
+  const known = results.filter((result) => result.observed);
+  const modelScoped = known.length > 0 && known.every((result) => result.scope === 'model');
 
-    if (!usable.length) {
-      const ready = results
-        .map((r) => r.readyAt)
+  if (known.length) {
+    if (known.some((result) => result.usable && result.healthy)) {
+      return withEvidence({ state: 'AVAILABLE', freshness: 'FRESH', scope: modelScoped ? 'model' : 'account' });
+    }
+
+    const usable = known.filter((result) => result.usable);
+    if (usable.length) {
+      return withEvidence({
+        state: 'DRAINING',
+        freshness: known.length === providerReports.length ? 'FRESH' : 'UNKNOWN',
+        scope: modelScoped ? 'model' : providerReports.length === 1 ? 'account' : 'subscription',
+        reason: `OMP quota within ${input.reservePct}% reserve`,
+      });
+    }
+
+    if (known.length === providerReports.length) {
+      const resets = known
+        .map((result) => result.readyAt)
         .filter((x): x is number => typeof x === 'number' && x > input.now);
-      return {
+      return withEvidence({
         state: 'COOLDOWN',
         freshness: 'FRESH',
-        cooldownUntil: ready.length ? Math.min(...ready) : undefined,
-        reason: 'OMP quota exhausted across credentials',
-        lastSuccessAt: local?.lastSuccessAt,
-        lastFailureAt: local?.lastFailureAt,
-      };
+        scope: modelScoped ? 'model' : providerReports.length === 1 ? 'account' : 'subscription',
+        cooldownUntil: resets.length === known.length ? Math.min(...resets) : undefined,
+        reason: modelScoped ? 'OMP model-family quota exhausted' : 'OMP quota exhausted across credentials',
+      });
     }
 
-    // OMP scoped quota/capacity is authoritative for route health whenever a fresh
-    // OMP report exists for this provider. CodexBar `pace.*.willLastToReset` is a
-    // burn-rate FORECAST, not a capacity measurement: it must not convert a route
-    // that OMP reports as healthy into DRAINING. Pace still reaches the pressure
-    // signal via the selected route's DRAINING state when OMP itself is near reserve,
-    // and remains the health source on the no-OMP path below.
-    if (usable.some((r) => r.healthy)) {
-      return {
-        state: 'AVAILABLE',
-        freshness: results.some((r) => r.unknown) ? 'UNKNOWN' : 'FRESH',
-        lastSuccessAt: local?.lastSuccessAt,
-        lastFailureAt: local?.lastFailureAt,
-      };
-    }
-
-    return {
-      state: 'DRAINING',
-      freshness: 'FRESH',
-      reason: `OMP quota within ${input.reservePct}% reserve`,
-      lastSuccessAt: local?.lastSuccessAt,
-      lastFailureAt: local?.lastFailureAt,
-    };
+    return withEvidence({
+      state: 'AVAILABLE',
+      freshness: 'UNKNOWN',
+      scope: modelScoped ? 'model' : 'account',
+      reason: 'some credentials are exhausted; other credential telemetry is stale or incomplete',
+    });
   }
 
-  const codex = combineCodexBar(route, input.codexbar, input.now);
-  if (codex) return { ...codex, lastSuccessAt: local?.lastSuccessAt, lastFailureAt: local?.lastFailureAt };
+  const codex = combineCodexBar(route, input.codexbar, input.now, maxAgeMs);
+  if (codex) return withEvidence(codex);
 
-  return {
-    state: 'AVAILABLE',
-    freshness: 'UNKNOWN',
-    reason: 'no live quota telemetry',
-    lastSuccessAt: local?.lastSuccessAt,
-    lastFailureAt: local?.lastFailureAt,
-  };
+  if (providerReports.length) {
+    return withEvidence({
+      state: 'AVAILABLE',
+      freshness: freshReports.length ? 'UNKNOWN' : 'STALE',
+      reason: freshReports.length ? 'OMP reports contain no capacity measurement' : 'stale OMP telemetry ignored',
+    });
+  }
+
+  return withEvidence({ state: 'AVAILABLE', freshness: 'UNKNOWN', reason: 'no live quota telemetry' });
 }
 
 // These messages reject continued paid use, not merely an oversized request.
@@ -209,6 +309,7 @@ export function cooldownFromRetry(message: string, delayMs: number | undefined, 
   const eventDelay = typeof delayMs === 'number' && delayMs > 0 ? delayMs : 0;
   const cooldownMs = Math.max(hinted, eventDelay, hinted || eventDelay ? 0 : 5 * 60_000);
   return {
+    scope: 'route',
     cooldownUntil: now + cooldownMs,
     lastFailureAt: now,
     reason: message.slice(0, 240),
@@ -251,6 +352,7 @@ const PERMANENT_MODEL_ERROR_COOLDOWN_MS = 24 * 60 * 60_000;
 export function cooldownFromPermanentModelError(message: string, now = Date.now(), modelId?: string): LocalRouteState | undefined {
   if (!isPermanentModelError(message, modelId)) return undefined;
   return {
+    scope: 'model',
     cooldownUntil: now + PERMANENT_MODEL_ERROR_COOLDOWN_MS,
     lastFailureAt: now,
     reason: message.slice(0, 240),
@@ -279,5 +381,5 @@ export function cooldownFromProviderError(message: string, now = Date.now(), mod
   const known = cooldownFromPermanentModelError(message, now, modelId) ?? cooldownFromRetry(message, undefined, now);
   if (known) return known;
   if (!/\b(?:API key|access token|credential)\b[^\n]*\b(?:expired|invalid|revoked)\b|api_key_expired|stream ended without a finish reason|socket connection was closed unexpectedly|connection (?:reset|refused)|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|request timed out/i.test(message)) return undefined;
-  return { cooldownUntil: now + 5 * 60_000, lastFailureAt: now, reason: message.slice(0, 240) };
+  return { scope: 'route', cooldownUntil: now + 5 * 60_000, lastFailureAt: now, reason: message.slice(0, 240) };
 }

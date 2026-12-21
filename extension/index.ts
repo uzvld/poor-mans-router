@@ -19,7 +19,7 @@ import {
 import { buildRoutes, selectForTier, type SelectionResult } from './ranking.ts';
 import { computeLadders, type ComputedLadder } from './rungs.ts';
 import { cooldownFromProviderError, cooldownFromRetry, providerErrorMessage, isPaidBalanceError, isRateOrQuotaError, type LocalRouteState } from './health.ts';
-import { IntelStore, RouterStateStore } from './state.ts';
+import { claimFile, IntelStore, RouterStateStore, sharedLockPath } from './state.ts';
 import { blendIntel, type BlendReport } from './bench-blend.ts';
 import { LIVE_FETCHERS, recordAaSnapshot, refreshKeylessSources } from './bench-refresh.ts';
 import { BenchStore, type BenchHistory } from './bench-store.ts';
@@ -55,6 +55,10 @@ const LIVE_STALE_IF_ERROR_MS = 5 * 60_000;
 const HISTORY_TTL_MS = 5 * 60_000;
 
 type Timestamped<T> = { value: T; fetchedAt: number };
+
+function latestMeasurement(rows: Array<{ fetchedAt: number }>): number {
+  return rows.reduce((latest, row) => Math.max(latest, row.fetchedAt), 0);
+}
 
 async function loadPolicy(): Promise<RouterPolicy> {
   const bun = (globalThis as any).Bun;
@@ -97,6 +101,7 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
 
   const logger: any = (pi as any).logger ?? { info() {}, warn() {}, debug() {} };
   const state = new RouterStateStore(stateFilePath());
+  const codexbarCliLock = sharedLockPath(stateFilePath(), 'codexbar');
   const intelStore = IntelStore.besideStateFile(stateFilePath());
   const probeGate = new FreeProbeGate();
   const benchStore = BenchStore.besideStateFile(stateFilePath());
@@ -138,32 +143,37 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
 
   const refreshLive = async (force = false): Promise<void> => {
     const now = Date.now();
-    if (!force && now - Math.max(ompUsage.fetchedAt, codexbar.fetchedAt) < LIVE_TTL_MS) return;
+    const ompDue = now - ompUsage.fetchedAt >= LIVE_TTL_MS;
+    const codexbarDue = now - codexbar.fetchedAt >= LIVE_TTL_MS;
+    if (!force && !ompDue && !codexbarDue) return;
     if (liveRefresh) return liveRefresh;
 
     liveRefresh = (async () => {
       const [ompResult, cbResult] = await Promise.allSettled([
         fetchOmpUsage(pi as any),
-        fetchCodexBarUsage(pi as any),
+        fetchCodexBarUsage(pi as any, { claimCli: () => claimFile(codexbarCliLock) }),
       ]);
-      const fetchedAt = Date.now();
+      const observedAt = Date.now();
 
       if (ompResult.status === 'fulfilled' && ompResult.value.length) {
-        ompUsage = { value: ompResult.value, fetchedAt };
-      } else if (fetchedAt - ompUsage.fetchedAt > LIVE_STALE_IF_ERROR_MS) {
+        ompUsage = { value: ompResult.value, fetchedAt: latestMeasurement(ompResult.value) };
+      } else if (observedAt - ompUsage.fetchedAt > LIVE_STALE_IF_ERROR_MS) {
         ompUsage = { value: [], fetchedAt: 0 };
       }
 
-      if (cbResult.status === 'fulfilled' && cbResult.value.length) {
-        codexbar = { value: cbResult.value, fetchedAt };
-      } else if (fetchedAt - codexbar.fetchedAt > LIVE_STALE_IF_ERROR_MS) {
+      if (cbResult.status === 'fulfilled' && cbResult.value?.length) {
+        codexbar = {
+          value: cbResult.value,
+          fetchedAt: latestMeasurement(cbResult.value.filter((row) => row.telemetryAvailable)),
+        };
+      } else if (observedAt - codexbar.fetchedAt > LIVE_STALE_IF_ERROR_MS) {
         codexbar = { value: [], fetchedAt: 0 };
       }
 
       // Persist so the next process (Multica spawns one per run) can route
       // immediately instead of waiting ~30 s for `omp usage` + CodexBar.
       if (ompUsage.value.length || codexbar.value.length) {
-        state.saveTelemetry({ ompReports: ompUsage.value, codexbar: codexbar.value }, fetchedAt);
+        state.saveTelemetry({ ompReports: ompUsage.value, codexbar: codexbar.value }, observedAt);
         state.save();
       }
     })().catch((error) => {
@@ -380,7 +390,7 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
   function markErrorCooldown(ctx: ExtensionContext, key: string, message: string, cooldown: LocalRouteState): void {
     if (!cooldown.cooldownUntil) return;
     const reason = cooldown.reason ?? 'provider error';
-    state.markCooldown(key, cooldown.cooldownUntil, reason, cooldown.lastFailureAt);
+    state.markCooldown(key, cooldown.cooldownUntil, reason, cooldown.lastFailureAt, cooldown.scope);
     if (!isPaidBalanceError(message)) return;
     const routes = currentRoutes(ctx);
     const failed = routes.find((route) => route.key === key);
@@ -389,7 +399,7 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
     for (const route of routes) {
       if (route.provider === failed.provider && !route.free && route.key !== key) {
         if ((state.get(route.key)?.cooldownUntil ?? 0) > cooldown.cooldownUntil) continue;
-        state.markCooldown(route.key, cooldown.cooldownUntil, reason, cooldown.lastFailureAt);
+        state.markCooldown(route.key, cooldown.cooldownUntil, reason, cooldown.lastFailureAt, 'provider');
       }
     }
   }
@@ -411,8 +421,14 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
     // turn from, and dropped once too old to act on (see RouterStateStore.telemetry).
     const cached = state.telemetry();
     if (cached) {
-      if (cached.ompReports.length) ompUsage = { value: cached.ompReports as OmpCredentialUsage[], fetchedAt: cached.fetchedAt };
-      if (cached.codexbar.length) codexbar = { value: cached.codexbar as CodexBarUsage[], fetchedAt: cached.fetchedAt };
+      if (cached.ompReports.length) {
+        const reports = cached.ompReports as OmpCredentialUsage[];
+        ompUsage = { value: reports, fetchedAt: latestMeasurement(reports) };
+      }
+      if (cached.codexbar.length) {
+        const rows = cached.codexbar as CodexBarUsage[];
+        codexbar = { value: rows, fetchedAt: latestMeasurement(rows.filter((row) => row.telemetryAvailable)) };
+      }
     }
 
     // Do not stall session startup on optional telemetry; managed timers contain callback failures.

@@ -39,6 +39,70 @@ test('a stale process saving its own routes does not erase a cooldown another pr
   assert.ok(reloaded.get('anthropic/claude-sonnet-5')?.lastSuccessAt, 'own write must still land');
 });
 
+test('a newer success from a stale process cannot erase an active cooldown', () => {
+  const file = tmpStateFile();
+  fs.writeFileSync(file, JSON.stringify({ routes: {} }));
+  const now = Date.now();
+  const longLived = new RouterStateStore(file);
+  longLived.load();
+  const shortLived = new RouterStateStore(file);
+  shortLived.load();
+
+  shortLived.markCooldown('p/m', now + 60_000, '429', now, 'route');
+  shortLived.save();
+  longLived.recordSuccess('p/m', now + 1);
+  longLived.save();
+
+  const reloaded = new RouterStateStore(file);
+  reloaded.load();
+  assert.equal(reloaded.get('p/m')?.cooldownUntil, now + 60_000);
+});
+
+test('a newer explicit cooldown can shorten an earlier deadline in the same scope', () => {
+  const file = tmpStateFile();
+  fs.writeFileSync(file, JSON.stringify({ routes: {} }));
+  const now = Date.now();
+  const first = new RouterStateStore(file);
+  first.load();
+  first.markCooldown('p/m', now + 60_000, 'heuristic 429', now, 'route');
+  first.save();
+
+  const second = new RouterStateStore(file);
+  second.load();
+  second.markCooldown('p/m', now + 30_000, 'confirmed reset', now + 1, 'route');
+  second.save();
+
+  const reloaded = new RouterStateStore(file);
+  reloaded.load();
+  assert.equal(reloaded.get('p/m')?.cooldownUntil, now + 30_000);
+  assert.equal(reloaded.get('p/m')?.reason, 'confirmed reset');
+});
+
+test('a later cache write preserves newer per-account measurements', () => {
+  const file = tmpStateFile();
+  fs.writeFileSync(file, JSON.stringify({ routes: {} }));
+  const now = Date.now();
+  const fresh = new RouterStateStore(file);
+  fresh.load();
+  const stale = new RouterStateStore(file);
+  stale.load();
+  const reports = (fetchedAt: number) => [
+    { provider: 'p', credentialKey: 'p#1', fetchedAt, windows: [] },
+    { provider: 'p', credentialKey: 'p#2', fetchedAt, windows: [] },
+  ];
+
+  fresh.saveTelemetry({ ompReports: reports(now), codexbar: [] }, now);
+  fresh.save();
+  stale.saveTelemetry({ ompReports: reports(now - 1000).slice(0, 1), codexbar: [] }, now + 1000);
+  stale.save();
+
+  const reloaded = new RouterStateStore(file);
+  reloaded.load();
+  const cached = reloaded.telemetry(now + 1000);
+  assert.equal(cached?.ompReports.length, 2);
+  assert.ok(cached?.ompReports.every((report: any) => report.fetchedAt === now));
+});
+
 test('the newer per-route record wins when two processes wrote the same route', () => {
   const file = tmpStateFile();
   fs.writeFileSync(file, JSON.stringify({ routes: {} }));

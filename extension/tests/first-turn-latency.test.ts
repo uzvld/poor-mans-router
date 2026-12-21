@@ -18,6 +18,8 @@ const kiloFree = { provider: 'kilo', id: 'deepseek/deepseek-v4-flash-0731:free',
 function harness(options: { execNeverResolves?: boolean; stateFile?: string } = {}) {
   const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<unknown>>>();
   const setModelCalls: Array<{ provider?: string; id?: string }> = [];
+  const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
+  const notifications: string[] = [];
   const models = [virtualBalanced, sonnet, kiloFree];
   let current: unknown = virtualBalanced;
   const deferred: Array<() => void> = [];
@@ -26,7 +28,9 @@ function harness(options: { execNeverResolves?: boolean; stateFile?: string } = 
     on(name: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) {
       handlers.set(name, [...(handlers.get(name) ?? []), handler]);
     },
-    registerCommand() {},
+    registerCommand(name: string, definition: { handler: (args: string, ctx: any) => Promise<void> }) {
+      commands.set(name, definition);
+    },
     registerProvider() {},
     async exec() {
       if (options.execNeverResolves) return new Promise(() => { /* telemetry that never answers */ });
@@ -50,10 +54,23 @@ function harness(options: { execNeverResolves?: boolean; stateFile?: string } = 
     setTimeout(fn: () => void) { deferred.push(fn); },
     setInterval() {},
     modelRegistry: { getApiKeyForProvider: async () => undefined },
-    ui: { notify() {} },
+    ui: { notify(message: unknown) { notifications.push(String(message)); } },
   };
+  const previousStateFile = process.env.PMR_STATE_FILE;
+  if (options.stateFile) process.env.PMR_STATE_FILE = options.stateFile;
   adaptiveRouter(pi);
-  return { handlers, ctx, setModelCalls, deferred };
+  return {
+    handlers,
+    ctx,
+    setModelCalls,
+    deferred,
+    commands,
+    notifications,
+    restoreStateFile() {
+      if (previousStateFile === undefined) delete process.env.PMR_STATE_FILE;
+      else process.env.PMR_STATE_FILE = previousStateFile;
+    },
+  };
 }
 
 test('the first managed turn routes without waiting for telemetry', async () => {
@@ -104,6 +121,21 @@ test('a persisted telemetry snapshot survives the process and keeps a cooled rou
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('the telemetry cache rejects implausible future collection timestamps', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-future-telemetry-'));
+  const file = path.join(dir, 'state.json');
+  const now = Date.now();
+  const writer = new RouterStateStore(file);
+  writer.load();
+  writer.saveTelemetry({ ompReports: [], codexbar: [] }, now);
+  writer.save();
+  const reader = new RouterStateStore(file);
+  reader.load();
+  assert.ok(reader.telemetry(now - 30_000));
+  assert.equal(reader.telemetry(now - 120_000), undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a refresh that completes in the background is persisted for the next process', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-telemetry-'));
   const file = path.join(dir, 'state.json');
@@ -115,4 +147,36 @@ test('a refresh that completes in the background is persisted for the next proce
   assert.ok(raw.telemetry, 'the snapshot lives in the state file next to route state');
   assert.equal(typeof raw.telemetry.fetchedAt, 'number');
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a fresh cache write does not make an old OMP measurement eligible', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'router-stale-telemetry-'));
+  const file = path.join(dir, 'state.json');
+  const now = Date.now();
+  const writer = new RouterStateStore(file);
+  writer.load();
+  writer.saveTelemetry({
+    ompReports: [{
+      provider: 'anthropic',
+      credentialKey: 'anthropic#1',
+      fetchedAt: now - 16 * 60_000,
+      windows: [{ id: 'weekly', shared: true, remainingFraction: 0, resetsAt: now + 60_000, status: 'exhausted' }],
+    }],
+    codexbar: [],
+  }, now);
+  writer.save();
+
+  const h = harness({ stateFile: file });
+  try {
+    for (const f of h.handlers.get('session_start')!) await f({}, h.ctx);
+    for (const f of h.handlers.get('before_agent_start')!) await f({}, h.ctx);
+    assert.equal(h.setModelCalls[0]?.id, 'claude-sonnet-5');
+    await h.commands.get('route-status')!.handler('', h.ctx);
+    const status = h.notifications.at(-1) ?? '';
+    assert.match(status, /OMP usage: 16m old/);
+    assert.match(status, /anthropic\/claude-sonnet-5  AVAILABLE\/STALE/);
+  } finally {
+    h.restoreStateFile();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
