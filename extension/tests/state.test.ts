@@ -24,6 +24,21 @@ test('persists only operational route state and reloads it', () => {
   assert.equal(reloaded.get('p/m')?.reason, '429');
 });
 
+test('health scope persists with a cooldown and is removed when it expires', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'adaptive-router-'));
+  const file = path.join(dir, 'state.json');
+  const store = new RouterStateStore(file);
+  store.markCooldown('p/m', 5000, 'model not found', 1000, 'model');
+  store.save();
+
+  const reloaded = new RouterStateStore(file);
+  reloaded.load();
+  assert.equal(reloaded.get('p/m')?.scope, 'model');
+  reloaded.clearExpired(5000);
+  assert.equal(reloaded.get('p/m')?.scope, undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('garbage collection removes old routes missing from current OMP registry', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'adaptive-router-'));
   const store = new RouterStateStore(path.join(dir, 'state.json'));

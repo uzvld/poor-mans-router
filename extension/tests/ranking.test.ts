@@ -125,3 +125,30 @@ test('small-tier speed preference chooses the faster healthy model inside the sa
   ];
   assert.equal(selectForTier(routes, ['cheap-sub'], { preference: 'speed' })?.route.key, 'subscription/fast-small');
 });
+
+test('fresh available routes outrank stale and unknown routes inside a class', () => {
+  const mk = (key: string, freshness: string, qualityScore: number): any => ({
+    key, provider: 'x', modelId: key, selector: key, classes: ['x'], free: false, subscriptionLike: false,
+    price: {}, health: { state: 'AVAILABLE', freshness }, qualityScore, reliabilityScore: 0.9,
+  });
+  const routes = [mk('x/stale', 'STALE', 1), mk('x/unknown', 'UNKNOWN', 0.9), mk('x/fresh', 'FRESH', 0.1)];
+  assert.equal(selectWithinClass(routes)?.key, 'x/fresh');
+  assert.equal(selectForTier(routes, ['x'], { allowDraining: false })?.route.key, 'x/fresh');
+});
+
+test('class order still dominates freshness across classes', () => {
+  const mk = (key: string, className: string, freshness: string, qualityScore: number): any => ({
+    key, provider: 'x', modelId: key, selector: key, classes: [className], free: false, subscriptionLike: false,
+    price: {}, health: { state: 'AVAILABLE', freshness }, qualityScore, reliabilityScore: 0.9,
+  });
+  const routes = [mk('x/high-unknown', 'high', 'UNKNOWN', 0.1), mk('x/low-fresh', 'low', 'FRESH', 1)];
+  assert.equal(selectForTier(routes, ['high', 'low'], { allowDraining: false })?.route.key, 'x/high-unknown');
+});
+
+test('stale available routes remain fail-open without draining permission', () => {
+  const route: any = {
+    key: 'x/stale', provider: 'x', modelId: 'stale', selector: 'x/stale', classes: ['x'], free: false, subscriptionLike: false,
+    price: {}, health: { state: 'AVAILABLE', freshness: 'STALE' }, qualityScore: 0.5, reliabilityScore: 0.9,
+  };
+  assert.equal(selectForTier([route], ['x'], { allowDraining: false })?.route.key, 'x/stale');
+});

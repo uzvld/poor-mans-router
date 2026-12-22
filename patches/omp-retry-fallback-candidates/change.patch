@@ -1,0 +1,623 @@
+diff --git a/packages/coding-agent/src/extensibility/extensions/runner.ts b/packages/coding-agent/src/extensibility/extensions/runner.ts
+index da90ad4..07e8857 100644
+--- a/packages/coding-agent/src/extensibility/extensions/runner.ts
++++ b/packages/coding-agent/src/extensibility/extensions/runner.ts
+@@ -115,6 +115,8 @@ import type {
+ 	RegisteredTool,
+ 	ResourcesDiscoverEvent,
+ 	ResourcesDiscoverResult,
++	RetryFallbackCandidatesEvent,
++	RetryFallbackCandidatesEventResult,
+ 	SessionBeforeBranchResult,
+ 	SessionBeforeCompactResult,
+ 	SessionBeforeShutdownResult,
+@@ -514,6 +516,7 @@ type RunnerEmitEvent = Exclude<
+ 	| AfterProviderResponseEvent
+ 	| BeforeAgentStartEvent
+ 	| ResourcesDiscoverEvent
++	| RetryFallbackCandidatesEvent
+ 	| InputEvent
+ >;
+ 
+@@ -2927,6 +2930,54 @@ export class ExtensionRunner {
+ 		return { skillPaths, promptPaths, themePaths };
+ 	}
+ 
++	async emitRetryFallbackCandidates(
++		event: RetryFallbackCandidatesEvent,
++	): Promise<RetryFallbackCandidatesEventResult | undefined> {
++		if (!this.hasHandlers(event.type)) return undefined;
++		const ctx = this.createContext();
++		const turns = this.#reserveDeliveryTurns(this.extensions, event.type, extensionHandlerTimeoutMs);
++		try {
++			for (const ext of this.extensions) {
++				const turn = turns?.get(ext);
++				if (turn?.ready && !(await awaitDeliveryTurn(turn.ready, turn.deadline))) {
++					logger.warn("Extension still handling an earlier event; delivering out of order", {
++						extensionPath: ext.path,
++						event: event.type,
++						timeoutMs: extensionHandlerTimeoutMs,
++					});
++				}
++				for (const handler of ext.handlers.get(event.type) ?? []) {
++					const result = (await this.#runHandlerWithTimeout(
++						handler,
++						event,
++						ctx,
++						ext,
++						extensionHandlerTimeoutMs,
++					)) as RetryFallbackCandidatesEventResult | undefined;
++					if (result === undefined) continue;
++					if (
++						!result ||
++						typeof result !== "object" ||
++						!Array.isArray(result.candidates) ||
++						result.candidates.some(candidate => typeof candidate !== "string" || candidate.trim().length === 0)
++					) {
++						this.emitError({
++							extensionPath: ext.path,
++							event: event.type,
++							error: "retry_fallback_candidates requires a candidates array of non-empty strings",
++						});
++						return undefined;
++					}
++					return { candidates: [...new Set(result.candidates.map(candidate => candidate.trim()))] };
++				}
++				turn?.release();
++			}
++			return undefined;
++		} finally {
++			if (turns) for (const turn of turns.values()) turn.release();
++		}
++	}
++
+ 	/** Emit input event. Transforms chain, "handled" short-circuits. */
+ 	async emitInput(
+ 		text: string,
+diff --git a/packages/coding-agent/src/extensibility/extensions/types.ts b/packages/coding-agent/src/extensibility/extensions/types.ts
+index 4ee39ea..48916b2 100644
+--- a/packages/coding-agent/src/extensibility/extensions/types.ts
++++ b/packages/coding-agent/src/extensibility/extensions/types.ts
+@@ -1977,9 +1977,23 @@ export function isToolCallEventType(toolName: string, event: ToolCallEvent): boo
+ 	return event.toolName === toolName;
+ }
+ 
++export interface RetryFallbackCandidatesEvent {
++	type: "retry_fallback_candidates";
++	currentModel: string;
++	errorMessage: string;
++	errorStatus?: number;
++	errorId?: number;
++	retryAfterMs?: number;
++}
++
++export interface RetryFallbackCandidatesEventResult {
++	candidates: string[];
++}
++
+ /** Union of all event types */
+ export type ExtensionEvent =
+ 	| ResourcesDiscoverEvent
++	| RetryFallbackCandidatesEvent
+ 	| SessionEvent
+ 	| ContextEvent
+ 	| CacheWarmingDecisionEvent
+@@ -2291,6 +2305,10 @@ export interface ExtensionAPI {
+ 	on(event: "auto_compaction_end", handler: ExtensionHandler<AutoCompactionEndEvent>): void;
+ 	on(event: "auto_retry_start", handler: ExtensionHandler<AutoRetryStartEvent>): void;
+ 	on(event: "auto_retry_end", handler: ExtensionHandler<AutoRetryEndEvent>): void;
++	on(
++		event: "retry_fallback_candidates",
++		handler: ExtensionHandler<RetryFallbackCandidatesEvent, RetryFallbackCandidatesEventResult>,
++	): void;
+ 	on(event: "retry_fallback_applied", handler: ExtensionHandler<RetryFallbackAppliedEvent>): void;
+ 	on(event: "retry_fallback_succeeded", handler: ExtensionHandler<RetryFallbackSucceededEvent>): void;
+ 	on(event: "ttsr_triggered", handler: ExtensionHandler<TtsrTriggeredEvent>): void;
+diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
+index c1eaaa2..726fbde 100644
+--- a/packages/coding-agent/src/session/agent-session.ts
++++ b/packages/coding-agent/src/session/agent-session.ts
+@@ -3113,6 +3113,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
+ 			unexpectedStopAbortSignal: () => this.#postPromptTasksAbortController.signal,
+ 			sessionId: () => this.sessionId,
+ 			emitSessionEvent: (event, options) => this.#emitSessionEvent(event, options),
++			hasRetryFallbackCandidatesHandler: () =>
++				this.#extensionRunner?.hasHandlers("retry_fallback_candidates") ?? false,
++			retryFallbackCandidates: async event => await this.#extensionRunner?.emitRetryFallbackCandidates(event),
+ 			scheduleAgentContinue: options => this.#scheduleAgentContinue(options),
+ 			waitForSessionMessagePersistence: message => this.#waitForSessionMessagePersistence(message),
+ 			appendSessionMessage: message => this.#appendSessionMessage(message),
+diff --git a/packages/coding-agent/src/session/turn-recovery.ts b/packages/coding-agent/src/session/turn-recovery.ts
+index 11a1bb4..92668df 100644
+--- a/packages/coding-agent/src/session/turn-recovery.ts
++++ b/packages/coding-agent/src/session/turn-recovery.ts
+@@ -41,6 +41,10 @@ import { formatModelStringWithRouting, resolveModelOverride } from "../config/mo
+ 
+ import type { Settings } from "../config/settings";
+ import type { RetryErrorUpdate } from "../extensibility/shared-events";
++import type {
++	RetryFallbackCandidatesEvent,
++	RetryFallbackCandidatesEventResult,
++} from "../extensibility/extensions/types";
+ import { isEvalStateContext } from "../eval/state";
+ import emptyStopRetryTemplate from "../prompts/system/empty-stop-retry.md" with { type: "text" };
+ import malformedFunctionCallRetryTemplate from "../prompts/system/malformed-function-call-retry.md" with { type: "text" };
+@@ -365,6 +369,10 @@ export interface TurnRecoveryHost {
+ 	unexpectedStopAbortSignal?(): AbortSignal;
+ 	sessionId(): string;
+ 	emitSessionEvent(event: AgentSessionEvent, options?: { detachExtensions?: boolean }): Promise<void>;
++	hasRetryFallbackCandidatesHandler?(): boolean;
++	retryFallbackCandidates?(
++		event: RetryFallbackCandidatesEvent,
++	): Promise<RetryFallbackCandidatesEventResult | undefined>;
+ 	scheduleAgentContinue(
+ 		options: AgentContinueOptions & {
+ 			source: string;
+@@ -2833,6 +2841,39 @@ export class TurnRecovery {
+ 		return true;
+ 	}
+ 
++	async #extensionRetryFallbackCandidates(
++		message: AssistantMessage,
++		currentSelector: string,
++		preserveFailedTurn: boolean,
++		retryAfterMs: number | undefined,
++	): Promise<RetryFallbackSelector[] | undefined> {
++		const advise = this.#host.retryFallbackCandidates;
++		if (!advise || (this.#hasReplayUnsafeOutput(message) && !preserveFailedTurn)) return undefined;
++		if (!this.#host.model()) return undefined;
++		const result = await advise({
++			type: "retry_fallback_candidates",
++			currentModel: currentSelector,
++			errorMessage: message.errorMessage ?? "Unknown provider error",
++			errorStatus: message.errorStatus,
++			errorId: message.errorId,
++			retryAfterMs,
++		});
++		if (!result) return undefined;
++		const candidates: RetryFallbackSelector[] = [];
++		const seen = new Set<string>();
++		for (const raw of result.candidates) {
++			const selector = parseRetryFallbackSelector(raw, this.#host.modelRegistry);
++			if (!selector) continue;
++			const resolved = resolveModelOverride([selector.raw], this.#host.modelRegistry, this.#host.settings);
++			const candidate = resolved.model ?? this.#host.modelRegistry.find(selector.provider, selector.id);
++			const identity = candidate ? formatModelStringWithRouting(candidate) : `${selector.provider}/${selector.id}`;
++			if (seen.has(identity)) continue;
++			seen.add(identity);
++			candidates.push(selector);
++		}
++		return candidates;
++	}
++
+ 	async #tryRetryModelFallback(
+ 		currentSelector: string,
+ 		failedMessage: AssistantMessage,
+@@ -2846,6 +2887,7 @@ export class TurnRecovery {
+ 			refusalWalk?: boolean;
+ 			/** The retry policy retries the failed model if this hop does not switch. */
+ 			sameModelRetryAvailable?: boolean;
++			extensionCandidates?: RetryFallbackSelector[];
+ 		},
+ 	): Promise<boolean> {
+ 		const latestAssistant = options?.preserveFailedTurn
+@@ -2876,8 +2918,19 @@ export class TurnRecovery {
+ 			!!sourceModel &&
+ 			sourceModel.provider === latestAssistant.provider &&
+ 			sourceModel.id === latestAssistant.model;
+-		for (const role of this.retryFallbackChainKeys(currentSelector)) {
+-			for (const selector of this.findRetryFallbackCandidates(role, currentSelector, undefined, options)) {
++		const groups = options?.extensionCandidates
++			? [
++					{
++						role: this.resolveRetryFallbackRole(currentSelector) ?? "extension",
++						selectors: options.extensionCandidates,
++					},
++				]
++			: this.retryFallbackChainKeys(currentSelector).map(role => ({
++					role,
++					selectors: this.findRetryFallbackCandidates(role, currentSelector, undefined, options),
++				}));
++		for (const { role, selectors } of groups) {
++			for (const selector of selectors) {
+ 				if (this.isRetryFallbackSelectorSuppressed(selector)) continue;
+ 				// A refusal walk visits any one model at most once per turn. Without this a
+ 				// pair of chains naming each other alternates: each hop is a model the walk
+@@ -3082,6 +3135,7 @@ export class TurnRecovery {
+ 		}
+ 		if (this.#hasReplayUnsafeOutput(message)) return false;
+ 		const currentSelector = formatRetryFallbackSelector(model, this.#host.thinkingLevel());
++		if (this.#host.hasRetryFallbackCandidatesHandler?.()) return true;
+ 		return this.retryFallbackChainKeys(currentSelector).some(
+ 			role => this.findRetryFallbackCandidates(role, currentSelector).length > 0,
+ 		);
+@@ -3649,6 +3703,7 @@ export class TurnRecovery {
+ 
+ 		if (stripDemotedReasoning || resampleMidStreamRefusal) this.#reasoningRefusalRetriedModel = currentModel;
+ 
++		let extensionCandidates: RetryFallbackSelector[] | undefined;
+ 		if (
+ 			!staleOpenAIResponsesReplayError &&
+ 			!switchedCredential &&
+@@ -3670,17 +3725,26 @@ export class TurnRecovery {
+ 			// chains say.
+ 			const refusalWalkKey = this.#refusalWalkKey(currentSelector);
+ 			const refusalWalkRepeats = classifierRefusal && this.#refusalWalkTried.has(refusalWalkKey);
+-			if (
++			const fallbackAdmitted =
+ 				allowModelFallback &&
+ 				retrySettings.modelFallback &&
+ 				retryFallbackAdmits(retrySettings.fallbackOn, AIError.is(id, AIError.Flag.UsageLimit)) &&
+ 				!staleUsageLimit &&
+ 				!thinkingLoop &&
+ 				!sameModelSteerReplay &&
+-				(!waitForSiblingCredential || billingCap) &&
+ 				!refusalWalkRepeats &&
+-				!this.#isFirstAttemptMidStreamTransportDrop(message, id, retryBudgetExhausted)
+-			) {
++				!this.#isFirstAttemptMidStreamTransportDrop(message, id, retryBudgetExhausted);
++			const hasExtensionAdvisor = fallbackAdmitted && this.#host.retryFallbackCandidates !== undefined;
++			extensionCandidates = fallbackAdmitted
++				? await this.#extensionRetryFallbackCandidates(
++						message,
++						currentSelector,
++						preserveFailedTurn,
++						parsedRetryAfterMs,
++					)
++				: undefined;
++			if (hasExtensionAdvisor && this.#host.model() !== currentModel) return this.#endCancelledRetry();
++			if (fallbackAdmitted && (!waitForSiblingCredential || billingCap || extensionCandidates !== undefined)) {
+ 				if (classifierRefusal) {
+ 					this.#refusalWalkTried.add(refusalWalkKey);
+ 				} else {
+@@ -3694,10 +3758,11 @@ export class TurnRecovery {
+ 				}
+ 				switchedModel = await this.#tryRetryModelFallback(currentSelector, message, {
+ 					exhaustedQuotaProvider: longUsageLimitFallback ? currentModel.provider : undefined,
+-					pinFallback: classifierRefusal,
++					pinFallback: classifierRefusal || extensionCandidates !== undefined,
+ 					refusalWalk: classifierRefusal,
+ 					preserveFailedTurn,
+ 					wrapAround: longUsageLimitFallback,
++					extensionCandidates,
+ 					// Deferring a chain candidate only pays when the code below makes
+ 					// another attempt on this model that can succeed. Each term is a
+ 					// branch below that, with no switch, ends the turn instead (a spent
+@@ -3863,6 +3928,17 @@ export class TurnRecovery {
+ 			this.resolveRetry();
+ 			return false;
+ 		}
++		if (extensionCandidates?.length === 0 && !switchedCredential && !switchedModel) {
++			const finalError = `${errorMessage}\n\nNo retry fallback candidates are available.`;
++			message.errorMessage = finalError;
++			const attempt = this.#retryAttempt - 1;
++			this.#retryAttempt = 0;
++			await this.#closeRetrySaga(
++				{ success: false, attempt, finalError: withFitSkipped(finalError) },
++				{ terminalTurn: message },
++			);
++			return false;
++		}
+ 
+ 		// The fail-fast cap (`exceedsDelayCap`, defined above the chain consult).
+ 		if (!switchedCredential && !switchedModel && (billingCap || exceedsDelayCap(delayMs))) {
+diff --git a/packages/coding-agent/test/agent-session-extension-retry-candidates.test.ts b/packages/coding-agent/test/agent-session-extension-retry-candidates.test.ts
+new file mode 100644
+index 0000000..e509ce5
+--- /dev/null
++++ b/packages/coding-agent/test/agent-session-extension-retry-candidates.test.ts
+@@ -0,0 +1,314 @@
++import { describe, expect, it, vi } from "bun:test";
++import type { AssistantMessage } from "@oh-my-pi/pi-ai";
++import type { AgentTool } from "@oh-my-pi/pi-agent-core";
++import { type } from "@oh-my-pi/omptype";
++import { ExtensionRuntime, loadExtensionFromFactory } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/loader";
++import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
++import type { ExtensionAgentIdentity } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
++import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
++import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
++import {
++	bundled,
++	errorStream,
++	GPT4O,
++	lastAssistant,
++	MINI,
++	type RetryFallbackHarness,
++	SONNET,
++	sel,
++	turn,
++	useRetryFallbackHarness,
++} from "./helpers/retry-fallback-harness";
++
++const h: RetryFallbackHarness = useRetryFallbackHarness();
++const RATE_LIMITED = "429 usage_limit_reached";
++const NOT_FOUND = "404 model not found";
++
++type CandidateHandler = (
++	event: { type: "retry_fallback_candidates"; currentModel: string; errorMessage: string; retryAfterMs?: number },
++	ctx: { agent: ExtensionAgentIdentity },
++) => { candidates: string[] } | undefined | Promise<{ candidates: string[] } | undefined>;
++
++async function advisor(
++	handler: CandidateHandler,
++	sessionManager: SessionManager,
++	agent: ExtensionAgentIdentity = { kind: "main", id: "main", name: "Main", depth: 0 },
++): Promise<ExtensionRunner> {
++	const runtime = new ExtensionRuntime();
++	const extension = await loadExtensionFromFactory(
++		pi => {
++			pi.on("retry_fallback_candidates", handler as never);
++		},
++		h.tempDir.path(),
++		new EventBus(),
++		runtime,
++		"retry-candidate-advisor",
++	);
++	return new ExtensionRunner(
++		[extension],
++		runtime,
++		h.tempDir.path(),
++		sessionManager,
++		h.registry,
++		undefined,
++		undefined,
++		undefined,
++		undefined,
++		agent,
++	);
++}
++
++function hardError(model = bundled(SONNET), content: AssistantMessage["content"] = []) {
++	return errorStream(model, { errorStatus: 404, errorMessage: NOT_FOUND, content });
++}
++
++describe("extension retry fallback candidates", () => {
++	it("switches a rate-limited turn without a configured static chain", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const seen: string[] = [];
++		const retryAfter: Array<number | undefined> = [];
++		const extensionRunner = await advisor(event => {
++			seen.push(event.currentModel);
++			retryAfter.push(event.retryAfterMs);
++			return { candidates: [MINI] };
++		}, sessionManager);
++		const run = h.fallback({
++			respond: { [SONNET]: [{ throw: "429 usage_limit_reached retry-after=60" }] },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Recover without Continue");
++
++		expect(seen).toEqual([SONNET]);
++		expect(retryAfter).toEqual([60_000]);
++		expect(run.requested).toEqual([SONNET, MINI]);
++		expect(run.events("retry_fallback_applied")).toMatchObject([{ from: SONNET, to: MINI }]);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++
++	it("switches a hard 404 without a configured static chain", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const extensionRunner = await advisor(() => ({ candidates: [MINI] }), sessionManager);
++		const run = h.fallback({
++			respond: { [SONNET]: hardError() },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Recover from a withdrawn model");
++
++		expect(run.requested).toEqual([SONNET, MINI]);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++
++	it("uses an empty authoritative result instead of a static chain", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const extensionRunner = await advisor(() => ({ candidates: [] }), sessionManager);
++		const run = h.fallback({
++			chains: [MINI],
++			respond: { [SONNET]: hardError() },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Exhaust managed routes");
++
++		expect(run.requested).toEqual([SONNET]);
++		expect(run.events("retry_fallback_applied")).toEqual([]);
++		expect(lastAssistant(run.session).stopReason).toBe("error");
++	});
++
++	it("ends a rate-limited turn when the authoritative candidate list is empty", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const extensionRunner = await advisor(() => ({ candidates: [] }), sessionManager);
++		const run = h.fallback({
++			chains: [MINI],
++			respond: { [SONNET]: [{ throw: RATE_LIMITED }] },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Exhaust every managed route");
++
++		expect(run.requested).toEqual([SONNET]);
++		expect(run.events("retry_fallback_applied")).toEqual([]);
++		expect(lastAssistant(run.session)).toMatchObject({
++			stopReason: "error",
++			errorMessage: expect.stringContaining("No retry fallback candidates are available."),
++		});
++	});
++
++	it("preserves the static chain when the advisor abstains", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const extensionRunner = await advisor(() => undefined, sessionManager);
++		const run = h.fallback({
++			chains: [MINI],
++			respond: { [SONNET]: hardError() },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Keep manual routing behavior");
++
++		expect(run.requested).toEqual([SONNET, MINI]);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++
++	it("keeps native sibling credential recovery ahead of extension advice", async () => {
++		vi.spyOn(h.registry.authStorage.limits, "markReached").mockResolvedValue({ switched: true });
++		const sessionManager = SessionManager.inMemory();
++		let calls = 0;
++		const extensionRunner = await advisor(() => {
++			calls++;
++			return { candidates: [MINI] };
++		}, sessionManager);
++		const run = h.fallback({
++			settings: { "retry.maxRetries": 2 },
++			respond: { [SONNET]: [{ throw: RATE_LIMITED }] },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Use the healthy sibling account");
++
++		expect(calls).toBe(0);
++		expect(run.requested).toEqual([SONNET, SONNET]);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++
++	it("does not cycle through a suppressed model when advice repeats", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const extensionRunner = await advisor(() => ({ candidates: [MINI, MINI, GPT4O] }), sessionManager);
++		const run = h.fallback({
++			respond: {
++				[SONNET]: [{ throw: RATE_LIMITED }],
++				[MINI]: [{ throw: RATE_LIMITED }],
++			},
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Walk forward without a cycle");
++
++		expect(run.requested).toEqual([SONNET, MINI, GPT4O]);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++
++	it("continues after a completed tool without executing it again", async () => {
++		const toolSchema = type({ value: type("string") });
++		let executions = 0;
++		const tool: AgentTool<typeof toolSchema, { value: string }> = {
++			name: "record",
++			label: "Record",
++			description: "Record one completed step",
++			parameters: toolSchema,
++			async execute(_toolCallId, params) {
++				executions++;
++				return { content: [{ type: "text", text: params.value }], details: params };
++			},
++		};
++		const sessionManager = SessionManager.inMemory();
++		const extensionRunner = await advisor(() => ({ candidates: [MINI] }), sessionManager);
++		const run = h.fallback({
++			agent: { state: { tools: [tool] } },
++			session: {
++				sessionManager,
++				extensionRunner,
++				toolRegistry: new Map([[tool.name, tool]]),
++			},
++			respond: (model, { attempt }) => {
++				if (sel(model) === SONNET && attempt === 0) {
++					return {
++						content: [{ type: "toolCall", id: "completed-step", name: "record", arguments: { value: "done" } }],
++					};
++				}
++				if (sel(model) === SONNET && attempt === 1) return { throw: RATE_LIMITED };
++				return { content: ["Finished on the fallback"] };
++			},
++		});
++
++		await turn(run.session, "Complete the current task");
++
++		expect(executions).toBe(1);
++		expect(run.requested).toEqual([SONNET, SONNET, MINI]);
++		expect(run.contexts.at(-1)?.messages.filter(message => message.role === "toolResult")).toHaveLength(1);
++		expect(run.events("retry_fallback_applied")).toHaveLength(1);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++
++	it("does not offer candidates for replay-unsafe committed output", async () => {
++		const sessionManager = SessionManager.inMemory();
++		let calls = 0;
++		const extensionRunner = await advisor(() => {
++			calls++;
++			return { candidates: [MINI] };
++		}, sessionManager);
++		const run = h.fallback({
++			respond: { [SONNET]: hardError(bundled(SONNET), [{ type: "text", text: "Already visible" }]) },
++			session: { sessionManager, extensionRunner },
++		});
++
++		await turn(run.session, "Do not duplicate committed output");
++
++		expect(calls).toBe(0);
++		expect(run.requested).toEqual([SONNET]);
++		expect(lastAssistant(run.session).stopReason).toBe("error");
++	});
++
++	it("waits for earlier extension notifications before requesting advice", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const runtime = new ExtensionRuntime();
++		const gate = Promise.withResolvers<void>();
++		let calls = 0;
++		const extension = await loadExtensionFromFactory(
++			pi => {
++				pi.on("auto_retry_start", async () => gate.promise);
++				pi.on("retry_fallback_candidates", () => {
++					calls++;
++					return { candidates: [MINI] };
++				});
++			},
++			h.tempDir.path(),
++			new EventBus(),
++			runtime,
++			"retry-candidate-ordering",
++		);
++		const extensionRunner = new ExtensionRunner([extension], runtime, h.tempDir.path(), sessionManager, h.registry);
++		const earlier = extensionRunner.emit({
++			type: "auto_retry_start",
++			attempt: 1,
++			maxAttempts: 2,
++			delayMs: 0,
++			errorMessage: RATE_LIMITED,
++		});
++		const advice = extensionRunner.emitRetryFallbackCandidates({
++			type: "retry_fallback_candidates",
++			currentModel: SONNET,
++			errorMessage: RATE_LIMITED,
++		});
++		await new Promise(resolve => setTimeout(resolve, 10));
++		expect(calls).toBe(0);
++		gate.resolve();
++		await earlier;
++		expect(await advice).toEqual({ candidates: [MINI] });
++		expect(calls).toBe(1);
++	});
++
++	it("provides subagent identity and recovers the subagent turn", async () => {
++		const sessionManager = SessionManager.inMemory();
++		const identity: ExtensionAgentIdentity = { kind: "sub", id: "worker", name: "Worker", depth: 1 };
++		const seen: string[] = [];
++		const extensionRunner = await advisor(
++			(_event, ctx) => {
++				seen.push(ctx.agent.kind);
++				return { candidates: [MINI] };
++			},
++			sessionManager,
++			identity,
++		);
++		const run = h.fallback({
++			respond: { [SONNET]: hardError() },
++			session: { sessionManager, extensionRunner, agentKind: "sub" },
++		});
++
++		await turn(run.session, "Recover the current subagent task");
++
++		expect(seen).toEqual(["sub"]);
++		expect(run.requested).toEqual([SONNET, MINI]);
++		expect(lastAssistant(run.session).stopReason).toBe("stop");
++	});
++});

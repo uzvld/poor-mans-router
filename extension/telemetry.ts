@@ -45,6 +45,16 @@ function asNumber(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+function asTimestamp(v: unknown): number | undefined {
+  const direct = asNumber(v);
+  if (direct !== undefined) return direct;
+  if (typeof v !== 'string') return undefined;
+  const numeric = Number(v);
+  if (Number.isFinite(numeric) && v.trim().length > 0) return numeric;
+  const parsed = Date.parse(v);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 function fractionFromAmount(amount: any): number | undefined {
   const direct = asNumber(amount?.remainingFraction);
   if (direct !== undefined) return direct;
@@ -71,14 +81,14 @@ export function normalizeOmpUsage(raw: any): OmpCredentialUsage[] {
       tier: typeof limit?.scope?.tier === 'string' ? limit.scope.tier : undefined,
       usedFraction: asNumber(limit?.amount?.usedFraction),
       remainingFraction: fractionFromAmount(limit?.amount),
-      resetsAt: asNumber(limit?.window?.resetsAt),
+      resetsAt: asTimestamp(limit?.window?.resetsAt),
       status: typeof limit?.status === 'string' ? limit.status : undefined,
     }));
 
     return {
       provider,
       credentialKey: `${provider}#${n}`,
-      fetchedAt: asNumber(report?.fetchedAt) ?? asNumber(raw?.generatedAt) ?? Date.now(),
+      fetchedAt: asTimestamp(report?.fetchedAt) ?? asTimestamp(raw?.generatedAt) ?? 0,
       windows,
     };
   });
@@ -133,7 +143,7 @@ export function normalizeCodexBarProvider(row: any, now = Date.now()): CodexBarU
       exhausted: false,
       draining: false,
       paidBalanceKnown: false,
-      fetchedAt: now,
+      fetchedAt: 0,
       reason: typeof row?.error?.message === 'string' ? row.error.message : undefined,
     };
   }
@@ -147,7 +157,7 @@ export function normalizeCodexBarProvider(row: any, now = Date.now()): CodexBarU
     .map(({ window: w, name }) => ({
       name,
       usedPercent: asNumber(w?.usedPercent),
-      resetsAt: typeof w?.resetsAt === 'string' ? Date.parse(w.resetsAt) : asNumber(w?.resetsAt),
+      resetsAt: asTimestamp(w?.resetsAt),
     }))
     .filter((w) => w.usedPercent !== undefined)
     .map((w) => ({
@@ -194,7 +204,7 @@ export function normalizeCodexBarProvider(row: any, now = Date.now()): CodexBarU
     blockedUntil: resetCandidates.length ? Math.max(...resetCandidates) : undefined,
     paidBalanceUsd: balance.value,
     paidBalanceKnown: balance.known,
-    fetchedAt: typeof row?.usage?.updatedAt === 'string' ? Date.parse(row.usage.updatedAt) || now : now,
+    fetchedAt: asTimestamp(row?.usage?.updatedAt) ?? 0,
   };
 }
 
@@ -232,9 +242,18 @@ export async function fetchOmpUsage(exec: ExecLike): Promise<OmpCredentialUsage[
   }
 }
 
-export async function fetchCodexBarUsage(exec: ExecLike): Promise<CodexBarUsage[]> {
+export interface FetchCodexBarOptions {
+  claimCli?: () => (() => void) | undefined;
+  fetchImpl?: typeof fetch;
+}
+
+export async function fetchCodexBarUsage(
+  exec: ExecLike,
+  options: FetchCodexBarOptions = {},
+): Promise<CodexBarUsage[] | undefined> {
+  const fetcher = options.fetchImpl ?? fetch;
   try {
-    const res = await fetch('http://127.0.0.1:8080/usage?provider=all', {
+    const res = await fetcher('http://127.0.0.1:8080/usage?provider=all', {
       signal: AbortSignal.timeout(5_000),
     });
     if (res.ok) return parseCodexBarRows(await res.json() as any[]);
@@ -242,14 +261,20 @@ export async function fetchCodexBarUsage(exec: ExecLike): Promise<CodexBarUsage[
     // Fall through to CLI.
   }
 
-  const result = await exec.exec(
-    'codexbar',
-    ['usage', '--provider', 'all', '--format', 'json', '--status'],
-    { timeout: 30_000 },
-  );
+  const release = options.claimCli?.();
+  if (options.claimCli && !release) return undefined;
+  try {
+    const result = await exec.exec(
+      'codexbar',
+      ['usage', '--provider', 'all', '--format', 'json', '--status'],
+      { timeout: 30_000 },
+    );
 
-  // CodexBar intentionally exits non-zero when one provider fails, while still
-  // emitting useful row-level JSON for the healthy providers. Parse stdout
-  // regardless of exit status and ignore only malformed/non-JSON output.
-  return parseCodexBarCliOutput(result);
+    // CodexBar intentionally exits non-zero when one provider fails, while still
+    // emitting useful row-level JSON for the healthy providers. Parse stdout
+    // regardless of exit status and ignore only malformed/non-JSON output.
+    return parseCodexBarCliOutput(result);
+  } finally {
+    release?.();
+  }
 }

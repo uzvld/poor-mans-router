@@ -7,7 +7,7 @@ import type { IntelMap } from './openrouter-intel.ts';
 import { buildIntelLookup, canonicalModelSlug, intelMatchForRoute, type IntelMatch } from './openrouter-intel.ts';
 import { benchmarkPower } from './rungs.ts';
 import { classifyModelId, decorateClasses, isFreeSelector, DEFAULT_WEIGHTS } from './policy.ts';
-import { evaluateRouteHealth } from './health.ts';
+import { evaluateRouteHealth, resolveLocalRouteState } from './health.ts';
 
 const MIX = { input: 1.0, output: 0.35, cacheRead: 4.0, cacheWrite: 0.05 };
 
@@ -177,12 +177,23 @@ function bestModelThenCheapestSeller(
   return representatives.sort(preferenceComparator(preference, currentKey))[0];
 }
 
+function bestAvailableModel(
+  routes: NormalizedRoute[],
+  preference: RoutePreference,
+  currentKey?: string,
+): NormalizedRoute | undefined {
+  const available = routes.filter((route) => route.health.state === 'AVAILABLE');
+  if (!available.length) return undefined;
+  const fresh = available.filter((route) => route.health.freshness === 'FRESH');
+  return bestModelThenCheapestSeller(fresh.length ? fresh : available, preference, currentKey);
+}
+
 export function selectWithinClass(
   routes: NormalizedRoute[],
   preference: RoutePreference = 'quality',
 ): NormalizedRoute | undefined {
-  const healthy = routes.filter((r) => r.health.state === 'AVAILABLE');
-  if (healthy.length) return bestModelThenCheapestSeller(healthy, preference);
+  const healthy = bestAvailableModel(routes, preference);
+  if (healthy) return healthy;
 
   const available = routes.filter((r) => r.health.state !== 'COOLDOWN');
   if (!available.length) return undefined;
@@ -209,8 +220,8 @@ export function selectForTier(
   // First exhaust the ordered class ladder using only healthy routes. This avoids
   // burning a draining preferred class when a healthy fallback class exists.
   for (const className of classOrder) {
-    const healthy = routes.filter((r) => r.classes.includes(className) && r.health.state === 'AVAILABLE');
-    const route = bestModelThenCheapestSeller(healthy, options.preference ?? 'quality', options.currentKey);
+    const candidates = routes.filter((r) => r.classes.includes(className));
+    const route = bestAvailableModel(candidates, options.preference ?? 'quality', options.currentKey);
     if (route) return build(route, className);
   }
 
@@ -481,7 +492,7 @@ export function buildRoutes(models: OmpModelLike[], input: BuildRoutesInputs): N
     const subscriptionLike = !free && subscriptionProviders.has(model.provider);
     const baseClasses = classifyModelId(selector);
     const classes = decorateClasses(baseClasses, { free, subscriptionLike });
-    const local = input.localState[key];
+    const local = resolveLocalRouteState(input.localState, model.provider, model.id, input.now);
     const health = evaluateRouteHealth(
       { provider: model.provider, modelId: model.id, free },
       {

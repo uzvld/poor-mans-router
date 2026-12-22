@@ -72,14 +72,20 @@ The shipped class order is the fallback in [`extension/policy.yml`](extension/po
 
 Route health is decided per **provider + model + quota window**, in this precedence:
 
-1. **Local runtime cooldown** — a real 429 / quota error seen in this session. Hard veto until `Retry-After` expires.
-2. **OMP usage** (`omp usage --json`) — the authoritative capacity signal. Exhausted window → `COOLDOWN`; inside the reserve (default 10 %) → `DRAINING`; otherwise `AVAILABLE`. Tier-scoped windows (e.g. a Fable-only weekly meter) only affect models of that tier.
-3. **CodexBar** — used only when OMP has no report for the provider. Pace forecasts (`willLastToReset=false`) may mark a route `DRAINING`; a zero paid wallet blocks paid routes on OpenRouter/Kilo but never free ones.
-4. **No telemetry** — `AVAILABLE`, freshness `UNKNOWN`.
+1. **Local runtime cooldown** — a real provider 429, quota error, or recognized route failure observed by PMR. Hard veto until the hinted or bounded cooldown expires, regardless of telemetry freshness.
+2. **OMP usage** (`omp usage --json`) — the authoritative capacity signal. Exhausted window → `COOLDOWN`; inside the reserve (default 10 %) → `DRAINING`; otherwise `AVAILABLE`. Family-scoped windows only affect matching model families, and independent accounts are evaluated separately.
+3. **CodexBar** — used when OMP has no fresh capacity verdict for the provider. Pace forecasts (`willLastToReset=false`) may mark a route `DRAINING`; a zero paid wallet blocks paid routes on OpenRouter/Kilo but never free ones.
+4. **No telemetry** — `AVAILABLE`, freshness `UNKNOWN`. Stale measurements are `STALE` and do not create a fresh veto or a fresh healthy verdict.
+
+Every OMP/CodexBar row has its own measurement timestamp. Rows older than 15 minutes (with 60 seconds of allowed clock skew) are not refreshed by reading or rewriting the cache. Missing timestamps stay unknown. A reset deadline is used only when every exhausted account has a confirmed future reset; incomplete sibling data fails open as `UNKNOWN` rather than blocking an independent subscription.
+
+Permanent model failures use a provider-scoped eligibility identity, so dated, undated, dotted, and dashed aliases cannot retry the same retired model. Route-scoped quota cooldowns, economic variants, distinct SKUs, and other providers do not inherit that veto. Model age alone never excludes a route.
 
 A fresh, healthy OMP verdict always outranks a CodexBar burn-rate *forecast*. That rule exists because of [a real bug](docs/investigations/bug-d-sonnet-subscription-root-cause.md) where a pessimistic weekly forecast hid a 99 %-remaining Sonnet subscription behind a free DeepSeek route.
 
 ## Inside a class
+
+Within each class, `AVAILABLE` routes with `FRESH` health are considered first. If none exists, `AVAILABLE` routes with `UNKNOWN` or `STALE` health fail open; `COOLDOWN` routes are never candidates. Class order still dominates across classes, and `DRAINING` routes are admitted only by the existing tier-level draining pass. A real success within the 15-minute freshness window can promote an unknown or stale route when it is newer than the available provider evidence; it never clears an active cooldown.
 
 When several routes share the winning class:
 
@@ -127,11 +133,26 @@ Either path copies `extension/` to `$(omp config path)/extensions/adaptive-route
 
 Restart `omp`. After the first turn, `/route-status` shows the decision.
 
-`./scripts/uninstall.sh` removes the extension and restores the config backup.
+`./scripts/uninstall.sh` removes the extension and restores the config backup. It does not reverse an OMP source patch shared by other extensions.
+
+### Same-turn failover patch
+
+PMR's `retry_fallback_candidates` advisor needs the carried OMP patch for automatic model switching inside the current turn. Without that patch, PMR still learns route failures but can only choose another model for subsequent work; it does not claim same-turn failover.
+
+The patch targets exactly OMP `19.8.7` (`7c8a13c7e317683bcf499451597fa3747227a342`). Apply it to a source checkout or an unpacked `@oh-my-pi/pi-coding-agent` source package:
+
+```bash
+python3 scripts/reapply-omp-failover-patch.py --omp-root /path/to/oh-my-pi --check
+python3 scripts/reapply-omp-failover-patch.py --omp-root /path/to/oh-my-pi --apply
+```
+
+Or set `OMP_ROOT=/path/to/oh-my-pi` when running `scripts/install.sh`; installation stops before deployment if the patch cannot be applied safely. The reapplier is idempotent and refuses version changes, partial application, checksum mismatches, and unknown file drift. Compiled-only OMP binaries cannot be patched in place. After an OMP update, run `--check`: a drift error requires a rebased and retested patch, not a forced overwrite.
+
+See [the source proof and verification boundary](docs/investigations/omp-same-turn-failover-2026-12-21.md). Loopback and sanitized tests are not a substitute for the required real Anthropic/Codex session evidence.
 
 ### Optional
 
-- **CodexBar** — install it for pace/wallet telemetry. The extension tries `http://127.0.0.1:8080/usage` first, then the `codexbar` CLI.
+- **CodexBar** — install it for pace/wallet telemetry. The extension tries `http://127.0.0.1:8080/usage` first, then the `codexbar` CLI. CLI fallback is single-flight across OMP processes; an unavailable source degrades to cached or unknown telemetry rather than proving exhaustion.
 - **OpenRouter intel** — quality/agentic benchmarks and traffic rankings are fetched from the OpenRouter Data API using the `openrouter` credential OMP already holds. No key is copied or stored by this project.
 - **Benchmark snapshots** — besides Artificial Analysis, the router reads Epoch AI, LMArena and BenchLM (all keyless), keeps a dated snapshot of each (`state.bench.json`, 30 per source, refreshed when older than 24 h, never on the turn path), puts them on one scale and blends them. A source whose scale moved (Artificial Analysis re-based its index on 2026-10-11 → 2026-10-30) is detected and never mixed with its old values; a model whose LMArena rating falls against the field loses up to 0.015 of quality. Tiers stay price groups; `weights:` in `policy.yml` say what coding, agentic and general strength count for in each. See [`docs/superpowers/specs/2026-10-30-benchmark-snapshots-design.md`](docs/superpowers/specs/2026-10-30-benchmark-snapshots-design.md).
 - **Emergency fallback chains** — [`config/fallback-chains.example.yml`](config/fallback-chains.example.yml) is a starting point for `retry.fallbackChains`. Review against `omp models --json` before merging.
@@ -141,25 +162,28 @@ Restart `omp`. After the first turn, `/route-status` shows the decision.
 
 ```
 extension/          the OMP extension (TypeScript, loaded by Bun)
-  index.ts            hooks: session_start · before_agent_start · tool_result · turn_end · before_provider_request · auto_retry_* · /route-status
+  index.ts            hooks: session_start · before_agent_start · tool_result · turn_end · before_provider_request · retry_fallback_* · auto_retry_* · /route-status
+  failover.ts         ordered same-turn candidates · alias veto · class-order preservation
   virtual-model.ts    pmr/* registration · routing-mode state machine
   policy.ts/.yml      class ladders, model-id classification, fallback order
   ranking.ts          buildRoutes · selectForTier · in-class comparators
   rungs.ts            snapshot-derived ladder order with policy fallback
-  health.ts           AVAILABLE / DRAINING / COOLDOWN from telemetry
-  telemetry.ts        omp usage + CodexBar normalisation
+  health.ts           AVAILABLE / DRAINING / COOLDOWN from fresh telemetry and runtime vetoes
+  model-identity.ts   provider-scoped model eligibility aliases
+  telemetry.ts        omp usage + CodexBar normalisation and shared CLI fallback
   history.ts          omp stats → reliability / TTFT / throughput
   openrouter-intel.ts OpenRouter Data API → quality scores
   bench-*.ts          benchmark sources (AA, Epoch, LMArena, BenchLM), snapshot store, re-base detection, blend and nerf penalty
-  state.ts            persisted per-route cooldowns and telemetry (state.json), the OpenRouter intel snapshot (state.intel.json) and the benchmark snapshots (state.bench.json), all gitignored
+  state.ts            serialized cross-process cooldown/telemetry merges (state.json), the OpenRouter intel snapshot (state.intel.json) and the benchmark snapshots (state.bench.json), all gitignored
   compaction-guard.ts holds a switch that would strand a remote compaction (BUG C)
-  tests/              bun test — 369 tests, run from extension/ (exclude macOS ._* sidecars)
+  tests/              bun test, run from extension/ (exclude macOS ._* sidecars)
 hermes/omp-bridge/  the Hermes model-provider bridge (Python) — thin host over
                     `omp --mode rpc-ui`, the tool rail, the launcher wrapper that
                     survives `hermes update`, and their tests
 fixtures/           sanitised real telemetry snapshots the tests replay
 config/             installer config patch · fallback-chain example
-scripts/            bootstrap (one-command install) · install / uninstall / install-bridge · fixture sanitiser
+patches/            versioned OMP source diff + base/applied hashes
+scripts/            bootstrap · install / uninstall / install-bridge · OMP patch reapplier · fixture sanitiser
 docs/               design · implementation plan · investigations (root-cause reports)
 ```
 
@@ -171,6 +195,9 @@ docs/               design · implementation plan · investigations (root-cause 
 # real state.json / state.intel.json. `bun test extension/tests/…` from the repo root skips that.
 cd extension && ln -sfn ../fixtures fixtures && bun test $(ls tests/*.test.ts | grep -v '/\._')
 bun test scripts/fixture-simulation.test.ts
+python3 scripts/reapply-omp-failover-patch.test.py
+PMR_BASELINE_ROOT=/path/to/baseline bun scripts/routing-differential.ts
+OMP_CHECKOUT=/path/to/patched-omp bun test scripts/omp-pmr-integration.test.ts
 bash scripts/install.test.sh
 bash scripts/install-bridge.test.sh
 bash scripts/bootstrap.test.sh
@@ -218,10 +245,7 @@ errors stay terminal, but the next user attempt avoids the rejected route.
 No live inference or shared configuration is used. See the
 [incident and recovery boundaries](docs/investigations/provider-error-recovery-2026-11-01.md).
 
-PMR does not add a terminal retry loop or `session_stop` model switching.
-If native fallback cannot continue a failed turn, manually continue the task
-or select `pmr/*` again; the learned route cooldown also survives a fresh session.
-Unknown request-shape and native-turn protocol errors are not blindly retried.
+PMR does not add a terminal retry loop or `session_stop` model switching. With the OMP patch, OMP owns same-turn model switching and continuation after PMR supplies candidates; without it, only OMP's configured native chains can recover the current turn. Learned route cooldowns also survive a fresh session. Unknown request-shape errors, native-turn protocol errors, and replay-unsafe committed output are not blindly retried.
 
 Read [`AGENTS.md`](AGENTS.md) before changing routing behaviour — it defines the invariants every change must keep and the evidence a PR must carry. Every fix here has been a *proven* root cause first and a failing test second; keep it that way.
 

@@ -23,14 +23,16 @@ const FIXTURE_INTEL: IntelMap = read('bench-2026-10-30/aa-intel.json').data as I
 
 function routesFromSnapshot(intel: IntelMap = FIXTURE_INTEL) {
   const rawUsage = read('omp-usage.json');
+  const codexbar = parseCodexBarRows(read('codexbar-usage.json'));
+  const now = Math.max(rawUsage.generatedAt, ...codexbar.filter((row) => row.telemetryAvailable).map((row) => row.fetchedAt));
   return buildRoutes(read('models.json').models, {
     ompReports: normalizeOmpUsage(rawUsage),
-    codexbar: parseCodexBarRows(read('codexbar-usage.json')),
+    codexbar,
     localState: {},
     history: normalizeHistory(parseOmpStatsText(readText('omp-stats.json'))),
     intel,
     reservePct: 10,
-    now: rawUsage.generatedAt,
+    now,
   });
 }
 

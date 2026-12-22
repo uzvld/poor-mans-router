@@ -356,6 +356,16 @@ This does not mean API errors are globally more authoritative than OMP usage; it
 
 Network errors and isolated 5xx/timeouts are not quota exhaustion. They may reduce health confidence but should not create a long quota cooldown unless OMP/provider supplies a retry/reset hint.
 
+### 6.3 Measurement freshness and model eligibility
+
+Every OMP credential report and CodexBar row is evaluated at its own `fetchedAt`. Measurements older than 15 minutes are `STALE` (60 seconds of clock skew is tolerated), and a missing source timestamp is `UNKNOWN`, never replaced with the cache write time. Cache collection time and source measurement time are separate. A fresh cache write therefore cannot make an old report healthy or exhausted anew.
+
+A fresh healthy credential keeps its route available while another credential is exhausted. A hard subscription cooldown requires every known account to be exhausted; incomplete or stale sibling data fails open as `UNKNOWN`. Cooldown deadlines require a confirmed future reset for every exhausted account. Local runtime failures remain hard vetoes throughout.
+
+Family-scoped windows use `classifyModelId()` rather than a Fable-only special case. Health records the narrowest honest scope: `model`, `account`, `subscription`, `provider`, or route-local `route` when the error does not prove a broader scope.
+
+Permanent model failures propagate only across provider-scoped release aliases (dated/undated and dotted/dashed spellings). They do not propagate across economic variants, distinct SKUs, other providers, or route-scoped quota cooldowns. Generation remains a ranking tie-break, not an age-based blacklist. Fresh-versus-unknown eligibility is implemented in `selectForTier`; the provider-native lifecycle catalog remains a separate proposal in [the 2026-12-21 resilience investigation](investigations/pmr-resilience-2026-12-21.md).
+
 ## 7. State model
 
 Keep state intentionally small.
@@ -365,6 +375,7 @@ Each concrete route keeps:
 ```ts
 state: "AVAILABLE" | "DRAINING" | "COOLDOWN"
 freshness: "FRESH" | "STALE" | "UNKNOWN"
+scope?: "model" | "account" | "subscription" | "provider" | "route"
 cooldownUntil?: number
 reason?: string
 lastSuccessAt?: number
@@ -380,15 +391,15 @@ No hard block is known and quota/runway looks normal.
 Route still works, but it should not receive new expensive work if a healthier substitute exists.
 
 `evaluateRouteHealth` (`health.ts`) reaches `DRAINING` exactly two ways, and CodexBar's pace
-forecast is consulted for a given provider only when OMP has no usage report for it at all:
+forecast is consulted for a given provider only when OMP has no fresh usable capacity verdict for it:
 
 - **OMP scoped reserve pressure (I3).** A fresh OMP report exists for the route's provider, at
   least one credential is usable, but every known `remainingFraction` across the relevant windows
   is at or below `reservePct` (`reportQuality`; the `DRAINING` branch of `evaluateRouteHealth`,
   reason `"OMP quota within <reservePct>% reserve"`). This fires with or without CodexBar
   telemetry present.
-- **CodexBar pace forecast, OMP-fallback path only (I2 / I6 / N6).** When the provider has *no*
-  OMP report, health falls through to `combineCodexBar`, where a matching row with `draining=true`
+- **CodexBar pace forecast, OMP-fallback path only (I2 / I6 / N6).** When the provider has *no fresh*
+  OMP capacity verdict, health falls through to `combineCodexBar`, where a matching row with `draining=true`
   marks the route `DRAINING`, scoped to whichever window actually carries capacity — the prepaid
   balance when the provider has one, otherwise the refilling allowance (`drainingScope`; see
   `codexbar-pace-scope.test.ts`).
@@ -590,6 +601,8 @@ If cheap routes are unavailable or repeatedly fail, ignore price as the leading 
 
 This is the survival path, not the normal operating path.
 
+`selectForTier` applies freshness inside each class before its in-class comparator: fresh `AVAILABLE` routes win, then fail-open `UNKNOWN`/`STALE` routes. Class order still dominates across classes, `COOLDOWN` remains a hard veto, and the existing `allowDraining` pass is unchanged. A real success within the freshness TTL can promote an unknown or stale route only when it is newer than the available provider evidence; it cannot clear an active cooldown.
+
 ### 10.1 Free tier: value preference (agentic-first)
 
 Free-quota routes are metered by request count, not tokens or dollars: a model that
@@ -678,6 +691,8 @@ provider → credential/account → quota window/tier
 ```
 
 Two accounts on the same provider may have different reset times. Do not collapse them into a single provider-level cooldown when OMP/CodexBar exposes separate account state.
+
+State saves serialize the complete read-merge-rename critical section across OMP processes. Active cooldowns survive newer records that omit them, while newer explicit cooldowns win within their scope; quota/route records cannot shorten a permanent model veto. Telemetry rows merge per credential/provider by source measurement time, so a later cache observation cannot replace a newer measurement with an older one. CodexBar CLI fallback uses a separate shared single-flight claim; lock failure is fail-open for optional refresh work but fail-closed for router state writes.
 
 ## 14. OpenRouter Data API integration
 

@@ -161,6 +161,8 @@ manual opt-out, credential rotation or remote-compaction protection. Unknown
 request-shape/native-turn protocol errors are not blindly retried.
 See [the provider-error investigation](investigations/provider-error-recovery-2026-11-01.md).
 
+A later request to require automatic cross-provider continuation inside the current turn is analyzed in [the 2026-12-21 resilience investigation](investigations/pmr-resilience-2026-12-21.md). It requires an OMP-core candidate-provider hook; this section's no-terminal-resumption contract remains unchanged until that upstream implementation and live proof land.
+
 ## 7. Multica mapping
 
 - Frontier agent → `model: pmr/frontier`

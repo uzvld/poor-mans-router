@@ -25,6 +25,10 @@ if ! command -v "$OMP_BIN" >/dev/null 2>&1; then
   exit 1
 fi
 
+if [[ -n "${OMP_ROOT:-}" ]]; then
+  python3 "$REPO_ROOT/scripts/reapply-omp-failover-patch.py" --omp-root "$OMP_ROOT" --apply
+fi
+
 AGENT_DIR="$($OMP_BIN config path | tail -n 1)"
 if [[ -z "$AGENT_DIR" ]]; then
   echo "omp config path returned an empty agent directory" >&2

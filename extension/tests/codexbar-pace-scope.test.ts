@@ -12,6 +12,7 @@ const NOW = Date.parse('2026-09-19T07:00:00Z');
 const kiloRow = (pace: Record<string, { willLastToReset: boolean }>) => ({
   provider: 'kilo',
   usage: {
+    updatedAt: '2026-09-19T06:55:00Z',
     primary: { usedPercent: 40, resetDescription: 'credits' },
     secondary: { usedPercent: 100, resetsAt: '2026-10-17T09:22:52Z' },
   },
