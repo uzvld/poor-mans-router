@@ -26,6 +26,7 @@ test('extension registers lifecycle hooks and route-status without doing runtime
   assert.ok(handlers.has('before_agent_start'));
   assert.ok(handlers.has('auto_retry_start'));
   assert.ok(handlers.has('auto_retry_end'));
+  assert.ok(handlers.has('retry_fallback_candidates'));
   assert.ok(handlers.has('retry_fallback_applied'));
   assert.ok(handlers.has('agent_end'));
   assert.ok(commands.has('route-status'));

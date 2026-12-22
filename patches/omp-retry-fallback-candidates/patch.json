@@ -1,0 +1,21 @@
+{
+  "name": "retry-fallback-candidates",
+  "upstream": "can1357/oh-my-pi",
+  "baseVersion": "19.8.7",
+  "baseCommit": "7c8a13c7e317683bcf499451597fa3747227a342",
+  "patchSha256": "2bd02dd3e7740e80b773737e2e63902e002307dc6faa293820611092337421c0",
+  "baseFiles": {
+    "src/extensibility/extensions/runner.ts": "76e0ee2f6163099e4925f4ac8add197677e333ae14892cf9c4ccc0c5956e3a6e",
+    "src/extensibility/extensions/types.ts": "58e90b71fffc5c12adaf6b2e6697c36ae6623e9e8fae7c4694a733edf2ab7b87",
+    "src/session/agent-session.ts": "3ccf6a93ba79438a2c13b1e90af0cd0a5d6c32e30a947ab3aff9c63e7f070d62",
+    "src/session/turn-recovery.ts": "f4ac9dd2acf771f15e3c009a6888235cd56b844fcd3ca99d5204efc2f7687b2c",
+    "test/agent-session-extension-retry-candidates.test.ts": null
+  },
+  "appliedFiles": {
+    "src/extensibility/extensions/runner.ts": "6a4200b41cd3a3a10e4169c76693fe13b78eec8bb19f3ec6c507dfbe5c60503d",
+    "src/extensibility/extensions/types.ts": "8d5137e364667bfa7e9a920e15a05bea3eb82a220d11b2d1f367c6000d19c042",
+    "src/session/agent-session.ts": "614367b5b41edb7f592bc984758cab1e217ff8af475b2aaef84f1a5fc21ed9f6",
+    "src/session/turn-recovery.ts": "192b292ac9a7e9ecf2d2e9714c52658b5ea42ffec0c4552b0ecb6fe0dd51246c",
+    "test/agent-session-extension-retry-candidates.test.ts": "a8e5c3aa3dc1fa920f2d232b56c092a4a942dc23b3ee78231b2ab4bfb140b258"
+  }
+}

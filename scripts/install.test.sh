@@ -31,12 +31,22 @@ echo "unexpected omp invocation: $*" >&2
 exit 2
 FAKE
 chmod +x "$FAKE_BIN/omp"
+cat > "$FAKE_BIN/python3" <<'FAKEPYTHON'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%q ' "$@" >> "$TEST_OMP_LOG"
+printf '\n' >> "$TEST_OMP_LOG"
+FAKEPYTHON
+chmod +x "$FAKE_BIN/python3"
 
-TEST_AGENT_DIR="$AGENT_DIR" TEST_OMP_LOG="$LOG" PATH="$FAKE_BIN:$PATH" bash "$ROOT/scripts/install.sh" --skip-warmup
+TEST_AGENT_DIR="$AGENT_DIR" TEST_OMP_LOG="$LOG" OMP_ROOT="$TMP/omp source" PATH="$FAKE_BIN:$PATH" bash "$ROOT/scripts/install.sh" --skip-warmup
 
 DEST="$AGENT_DIR/extensions/adaptive-router"
 [ -f "$DEST/index.ts" ]
+[ -f "$DEST/failover.ts" ]
 [ -f "$DEST/policy.yml" ]
+grep -q 'reapply-omp-failover-patch.py' "$LOG"
+grep -q -- '--apply' "$LOG"
 [ ! -e "$DEST/state.json" ]
 [ ! -d "$DEST/tests" ]
 find "$AGENT_DIR/backups" -type f -name 'config.yml-pre-adaptive-router-*' -print -quit | grep -q config.yml-pre-adaptive-router

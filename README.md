@@ -133,7 +133,22 @@ Either path copies `extension/` to `$(omp config path)/extensions/adaptive-route
 
 Restart `omp`. After the first turn, `/route-status` shows the decision.
 
-`./scripts/uninstall.sh` removes the extension and restores the config backup.
+`./scripts/uninstall.sh` removes the extension and restores the config backup. It does not reverse an OMP source patch shared by other extensions.
+
+### Same-turn failover patch
+
+PMR's `retry_fallback_candidates` advisor needs the carried OMP patch for automatic model switching inside the current turn. Without that patch, PMR still learns route failures but can only choose another model for subsequent work; it does not claim same-turn failover.
+
+The patch targets exactly OMP `19.8.7` (`7c8a13c7e317683bcf499451597fa3747227a342`). Apply it to a source checkout or an unpacked `@oh-my-pi/pi-coding-agent` source package:
+
+```bash
+python3 scripts/reapply-omp-failover-patch.py --omp-root /path/to/oh-my-pi --check
+python3 scripts/reapply-omp-failover-patch.py --omp-root /path/to/oh-my-pi --apply
+```
+
+Or set `OMP_ROOT=/path/to/oh-my-pi` when running `scripts/install.sh`; installation stops before deployment if the patch cannot be applied safely. The reapplier is idempotent and refuses version changes, partial application, checksum mismatches, and unknown file drift. Compiled-only OMP binaries cannot be patched in place. After an OMP update, run `--check`: a drift error requires a rebased and retested patch, not a forced overwrite.
+
+See [the source proof and verification boundary](docs/investigations/omp-same-turn-failover-2026-12-21.md). Loopback and sanitized tests are not a substitute for the required real Anthropic/Codex session evidence.
 
 ### Optional
 
@@ -147,7 +162,8 @@ Restart `omp`. After the first turn, `/route-status` shows the decision.
 
 ```
 extension/          the OMP extension (TypeScript, loaded by Bun)
-  index.ts            hooks: session_start · before_agent_start · tool_result · turn_end · before_provider_request · auto_retry_* · /route-status
+  index.ts            hooks: session_start · before_agent_start · tool_result · turn_end · before_provider_request · retry_fallback_* · auto_retry_* · /route-status
+  failover.ts         ordered same-turn candidates · alias veto · class-order preservation
   virtual-model.ts    pmr/* registration · routing-mode state machine
   policy.ts/.yml      class ladders, model-id classification, fallback order
   ranking.ts          buildRoutes · selectForTier · in-class comparators
@@ -160,13 +176,14 @@ extension/          the OMP extension (TypeScript, loaded by Bun)
   bench-*.ts          benchmark sources (AA, Epoch, LMArena, BenchLM), snapshot store, re-base detection, blend and nerf penalty
   state.ts            serialized cross-process cooldown/telemetry merges (state.json), the OpenRouter intel snapshot (state.intel.json) and the benchmark snapshots (state.bench.json), all gitignored
   compaction-guard.ts holds a switch that would strand a remote compaction (BUG C)
-  tests/              bun test — 369 tests, run from extension/ (exclude macOS ._* sidecars)
+  tests/              bun test, run from extension/ (exclude macOS ._* sidecars)
 hermes/omp-bridge/  the Hermes model-provider bridge (Python) — thin host over
                     `omp --mode rpc-ui`, the tool rail, the launcher wrapper that
                     survives `hermes update`, and their tests
 fixtures/           sanitised real telemetry snapshots the tests replay
 config/             installer config patch · fallback-chain example
-scripts/            bootstrap (one-command install) · install / uninstall / install-bridge · fixture sanitiser
+patches/            versioned OMP source diff + base/applied hashes
+scripts/            bootstrap · install / uninstall / install-bridge · OMP patch reapplier · fixture sanitiser
 docs/               design · implementation plan · investigations (root-cause reports)
 ```
 
@@ -178,6 +195,9 @@ docs/               design · implementation plan · investigations (root-cause 
 # real state.json / state.intel.json. `bun test extension/tests/…` from the repo root skips that.
 cd extension && ln -sfn ../fixtures fixtures && bun test $(ls tests/*.test.ts | grep -v '/\._')
 bun test scripts/fixture-simulation.test.ts
+python3 scripts/reapply-omp-failover-patch.test.py
+PMR_BASELINE_ROOT=/path/to/baseline bun scripts/routing-differential.ts
+OMP_CHECKOUT=/path/to/patched-omp bun test scripts/omp-pmr-integration.test.ts
 bash scripts/install.test.sh
 bash scripts/install-bridge.test.sh
 bash scripts/bootstrap.test.sh
@@ -225,10 +245,7 @@ errors stay terminal, but the next user attempt avoids the rejected route.
 No live inference or shared configuration is used. See the
 [incident and recovery boundaries](docs/investigations/provider-error-recovery-2026-11-01.md).
 
-PMR does not add a terminal retry loop or `session_stop` model switching.
-If native fallback cannot continue a failed turn, manually continue the task
-or select `pmr/*` again; the learned route cooldown also survives a fresh session.
-Unknown request-shape and native-turn protocol errors are not blindly retried.
+PMR does not add a terminal retry loop or `session_stop` model switching. With the OMP patch, OMP owns same-turn model switching and continuation after PMR supplies candidates; without it, only OMP's configured native chains can recover the current turn. Learned route cooldowns also survive a fresh session. Unknown request-shape errors, native-turn protocol errors, and replay-unsafe committed output are not blindly retried.
 
 Read [`AGENTS.md`](AGENTS.md) before changing routing behaviour — it defines the invariants every change must keep and the evidence a PR must carry. Every fix here has been a *proven* root cause first and a failing test second; keep it that way.
 

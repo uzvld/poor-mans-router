@@ -18,7 +18,8 @@ import {
 } from './openrouter-intel.ts';
 import { buildRoutes, selectForTier, type SelectionResult } from './ranking.ts';
 import { computeLadders, type ComputedLadder } from './rungs.ts';
-import { cooldownFromProviderError, cooldownFromRetry, providerErrorMessage, isPaidBalanceError, isRateOrQuotaError, type LocalRouteState } from './health.ts';
+import { cooldownFromPermanentModelError, cooldownFromProviderError, cooldownFromRetry, providerErrorMessage, isPaidBalanceError, isRateOrQuotaError, type LocalRouteState } from './health.ts';
+import { rankFailoverRoutes } from './failover.ts';
 import { claimFile, IntelStore, RouterStateStore, sharedLockPath } from './state.ts';
 import { blendIntel, type BlendReport } from './bench-blend.ts';
 import { LIVE_FETCHERS, recordAaSnapshot, refreshKeylessSources } from './bench-refresh.ts';
@@ -128,6 +129,7 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
   let lastRouterSelected: string | undefined;
   let retryActive = false;
   let nativeFallbackAppliedForRetry = false;
+  let extensionFallbackPending = false;
   // Set by `retry_fallback_applied` (fires before `auto_retry_start` on the same native
   // retry chain) so the cooldown/failure bookkeeping below can attribute the failure to
   // the route OMP actually just fell back FROM, not whatever the session is on now.
@@ -619,10 +621,67 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
     return undefined;
   });
 
+  (pi as any).on('retry_fallback_candidates', async (event: any, ctx: ExtensionContext) => {
+    extensionFallbackPending = false;
+    try {
+      const eventKey = typeof event?.currentModel === 'string'
+        ? normalizeRuntimeSelector(event.currentModel)
+        : undefined;
+      const currentKey = modelKey(ctx.models.current()) ?? eventKey;
+      if (!currentKey) return undefined;
+      routingMode = resolveModeTransition(routingMode, currentKey, lastRouterSelected);
+      if (routingMode === 'manual') return undefined;
+      const mode: ManagedMode = routingMode;
+      const message = String(event?.errorMessage ?? '');
+      const now = Date.now();
+      const modelId = currentKey.slice(currentKey.indexOf('/') + 1);
+      const retryAfterMs = typeof event?.retryAfterMs === 'number' ? event.retryAfterMs : undefined;
+      const cooldown = cooldownFromPermanentModelError(message, now, modelId)
+        ?? cooldownFromRetry(message, retryAfterMs, now)
+        ?? cooldownFromProviderError(message, now, modelId);
+      if (!cooldown?.cooldownUntil && event?.errorStatus !== 404) return undefined;
+      if (cooldown?.cooldownUntil) {
+        markErrorCooldown(ctx, currentKey, message, cooldown);
+      } else {
+        state.recordFailure(currentKey);
+      }
+      state.save();
+
+      const routes = currentRoutes(ctx, mode);
+      const eligibleRoutes = routes.filter((route) => {
+        const target = ctx.models.resolve(route.selector);
+        if (!target) return false;
+        const held = holdForRemoteCompaction(ctx.sessionManager?.getBranch?.(), ctx.models.current(), target);
+        if (!held.hold) return true;
+        if (!remoteCompactionHoldAnnounced) {
+          remoteCompactionHoldAnnounced = true;
+          announceHold(ctx, currentKey, route.key, held.reason);
+        }
+        return false;
+      });
+      const classOrder = ladders?.[mode]?.order ?? policy.tiers[mode].classes;
+      const ranked = rankFailoverRoutes(eligibleRoutes, classOrder, {
+        allowDraining: allowDrainingForTier(mode),
+        preference: mode === 'small' ? 'speed' : mode === 'free' ? 'value' : 'quality',
+      }, currentKey);
+      lastDecision = { tier: mode, selection: ranked.selection, routes, at: now };
+      const candidates = ranked.candidates.map((route) => route.selector);
+      extensionFallbackPending = candidates.length > 0;
+      return { candidates };
+    } catch (error) {
+      logger.warn('pmr failover advice failed closed', { error: String(error) });
+      return { candidates: [] };
+    }
+  });
+
   (pi as any).on('retry_fallback_applied', async (event: any) => {
     nativeFallbackAppliedForRetry = true;
     if (typeof event?.from === 'string') lastRetryFrom = normalizeRuntimeSelector(event.from);
-    if (typeof event?.to === 'string') lastRoutedSelector = normalizeRuntimeSelector(event.to);
+    if (typeof event?.to === 'string') {
+      lastRoutedSelector = normalizeRuntimeSelector(event.to);
+      if (extensionFallbackPending && routingMode !== 'manual') lastRouterSelected = lastRoutedSelector;
+    }
+    extensionFallbackPending = false;
   });
 
   pi.on('auto_retry_start', async (event: any, ctx: any) => {
@@ -711,6 +770,7 @@ export default function adaptiveRouter(pi: ExtensionAPI) {
   pi.on('auto_retry_end', async () => {
     retryActive = false;
     nativeFallbackAppliedForRetry = false;
+    extensionFallbackPending = false;
     lastRetryFrom = undefined;
   });
 
